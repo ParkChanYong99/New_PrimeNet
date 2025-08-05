@@ -22,6 +22,8 @@ import ast  # Import ast to safely parse string expressions.
 
 import pickle
 
+from gensim.models import KeyedVectors
+
 # --------------------------------------------------------------------------------
 # Function: generate_synthetic_image
 # 功能：生成8通道伪图像，用于深度学习模型的输入。
@@ -128,6 +130,113 @@ def generate_synthetic_image(dna_seq, dnase_seq, methylation_seq, protospacerloc
     return synthetic_image  # Return the constructed synthetic image.
                            # 返回生成的伪图像数组。
 
+# DNA 염기를 pretrained model 사용하여 임베딩하는 코드
+def generate_hybrid_image_from_pretrained(dna_seq, other_features_dict, kmer_model, k, embedding_dim, target_length=128):
+    """
+    사전 학습된 k-mer 벡터와 다른 바이너리 특징을 결합하여 하이브리드 이미지를 생성합니다.
+    """
+    # 부가 정보 채널 수 (DNase, Methylation, Location1, Location2)
+    num_other_channels = 4
+    total_channels = embedding_dim + num_other_channels
+    
+    # 최종 이미지를 담을 빈 행렬 생성
+    output_image = np.zeros((target_length, total_channels, 1))
+
+    # --- 1. DNA 서열을 임베딩 벡터로 변환 (채널 0 ~ embedding_dim-1) ---
+    for i in range(target_length):
+        # 시퀀스 길이를 벗어나거나 k-mer를 만들 수 없는 경우 스킵
+        if i > len(dna_seq) - k:
+            continue
+        
+        kmer = dna_seq[i:i+k].upper() # k-mer 추출
+        
+        # 모델의 어휘집(vocabulary)에 k-mer가 있는지 확인
+        if kmer_model is not None and kmer in kmer_model:
+            vector = kmer_model[kmer] # 벡터 조회
+            # 조회된 벡터를 이미지의 해당 위치, 앞부분 채널에 채워넣음
+            output_image[i, :embedding_dim, 0] = vector
+
+    # --- 2. 다른 부가 정보들을 나머지 채널에 추가 ---
+    # DNase (첫 번째 부가 정보 채널)
+    for i, state in enumerate(other_features_dict['dnase']):
+        if i < target_length:
+            output_image[i, embedding_dim, 0] = 1 if state == 'Y' else 0
+            
+    # Methylation (두 번째 부가 정보 채널)
+    for i, state in enumerate(other_features_dict['methylation']):
+        if i < target_length:
+            output_image[i, embedding_dim + 1, 0] = 1 if state == 'Y' else 0
+
+    # Location 1 (세 번째 부가 정보 채널)
+    if other_features_dict['loc1']:
+        loc_info = ast.literal_eval(other_features_dict['loc1'])
+        start, end = loc_info[0], loc_info[1]
+        for i in range(start, end + 1):
+             if i-1 < target_length: output_image[i-1, embedding_dim + 2, 0] = 1
+
+    # Location 2 (네 번째 부가 정보 채널)
+    if other_features_dict['loc2']:
+        loc_info = ast.literal_eval(other_features_dict['loc2'])
+        start, end = loc_info[0], loc_info[1]
+        for i in range(start, end + 1):
+             if i-1 < target_length: output_image[i-1, embedding_dim + 3, 0] = 1
+
+    return output_image
+
+# --- 사전 학습된 k-mer 모델 로드 ---
+# 이 부분은 스크립트 실행 시 단 한 번만 실행됩니다.
+print("Loading pre-trained dna2vec model...")
+try:
+    # KeyedVectors.load_word2vec_format은 .vec 또는 .bin 형식의 모델을 로드합니다.
+    # 다운로드한 파일 경로를 정확하게 지정해주세요.
+    pretrained_kmer_path = "/home/bioyong/PrimeNet/dna2vec-20161219-0153-k3to8-100d-10c-29320Mbp-sliding-Xat.w2v" 
+    kmer_model = KeyedVectors.load_word2vec_format(pretrained_kmer_path, binary=False)
+    EMBEDDING_DIM = kmer_model.vector_size
+    KMER_K = 3 # 이 모델은 3-mer 모델입니다.
+    print(f"Model loaded successfully. Vector size: {EMBEDDING_DIM}, K-mer size: {KMER_K}")
+except FileNotFoundError:
+    print(f"Error: Pre-trained model not found at {pretrained_kmer_path}")
+    print("Please download the model and place it in the correct directory.")
+    kmer_model = None
+    EMBEDDING_DIM = 100 # 임시 값
+    KMER_K = 3
+
+# SequenceDataset 클래스를 아래 코드로 교체합니다.
+class SequenceDataset(Dataset):
+    def __init__(self, data):
+        self.data = data
+
+    def __len__(self):
+        return len(self.data)
+
+    def __getitem__(self, idx):
+        row = self.data.iloc[idx]
+        
+        # Initial 이미지 생성
+        initial_other_features = {
+            'dnase': row['initial_dnase'], 'methylation': row['initial_methylation'],
+            'loc1': row['protospacerlocation_only_initial'], 'loc2': row['RT_initial_location']
+        }
+        image1 = generate_hybrid_image_from_pretrained(
+            row['wide_initial_target'], initial_other_features, kmer_model, KMER_K, EMBEDDING_DIM
+        )
+        
+        # Mutated 이미지 생성
+        mutated_other_features = {
+            'dnase': row['mutated_dnase'], 'methylation': row['mutated_methylation'],
+            'loc1': row['PBSlocation'], 'loc2': row['RT_mutated_location']
+        }
+        image2 = generate_hybrid_image_from_pretrained(
+            row['wide_mutated_target'], mutated_other_features, kmer_model, KMER_K, EMBEDDING_DIM
+        )
+
+        # 이미지 결합 및 텐서 변환
+        combined_image = np.concatenate((image1, image2), axis=2) # Shape: (128, 104, 2)
+        combined_image = torch.tensor(combined_image, dtype=torch.float32).permute(1, 0, 2) # Shape: (104, 128, 2)
+
+        target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
+        return combined_image, target
+'''
 # --------------------------------------------------------------------------------
 # Custom Dataset Class: SequenceDataset
 # 自定义数据集类，用于加载序列数据并生成伪图像。
@@ -204,18 +313,36 @@ class SequenceDataset(Dataset):
         # 根据目标标签构造目标张量。
         target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
         return combined_image, target
-
+'''
 # --------------------------------------------------------------------------------
 # Load test data and create DataLoader.
 # 加载测试数据并创建DataLoader以便批量处理。
 # --------------------------------------------------------------------------------
 #test_data = pd.read_csv("PrimeNet/data/test_data.csv")  
+'''
 test_data = pd.read_csv("data/merged_pridict1_mutated_test.csv") # Load test CSV data.
                                                        # 使用pandas加载测试数据CSV文件。
 test_dataset = SequenceDataset(test_data)  # Create a SequenceDataset instance.
                                           # 创建SequenceDataset实例。
 test_loader = DataLoader(test_dataset, batch_size=128, shuffle=False)  # Create DataLoader with batch size 128.
                                                                        # 使用批量大小128创建DataLoader，不进行乱序。
+'''
+
+# --------------------------------------------------------------------------------
+# Load combined test data and create DataLoader.
+# --------------------------------------------------------------------------------
+print("--- Loading Combined Test Data ---")
+test_files = [
+    "data/merged_pridict1_mutated_test.csv",
+    "data/merged_pridict2_HEK293_mutated_test.csv",
+    "data/merged_pridict2_K562_mutated_test.csv"
+]
+test_df_list = [pd.read_csv(file) for file in test_files]
+test_data = pd.concat(test_df_list, ignore_index=True)
+print(f"Total test data samples: {len(test_data)}")
+
+test_dataset = SequenceDataset(test_data)
+test_loader = DataLoader(test_dataset, batch_size=128, shuffle=False)
 
 # --------------------------------------------------------------------------------
 # Set device for computation.
@@ -233,7 +360,10 @@ model = PrimeNet().to(device)  # Initialize the PrimeNet model and move it to th
 # Load the state dictionary containing pre-trained weights.
 # 加载保存的预训练权重（state_dict）。
 #state_dict = torch.load('PrimeNet/PrimeNet.pth', map_location=device, weights_only=True)
-state_dict = torch.load('PrimeNet.pth', map_location=device, weights_only=True)
+#state_dict = torch.load('PrimeNet.pth', map_location=device, weights_only=True)
+model_path = "trained_model/PrimeNet_with_dna2vec.pth" # train.py에서 저장한 경로
+print(f"Loading trained model weights from: {model_path}")
+state_dict = torch.load(model_path, map_location=device)
 
 # If the model was saved using multiple GPUs, remove the "module." prefix.
 # 如果权重保存时使用了多GPU模式，则去除参数名中的“module.”前缀。
