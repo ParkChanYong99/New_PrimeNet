@@ -17,7 +17,8 @@ from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 from scipy.stats import spearmanr
 from model import PrimeNet
 import ast
-
+from tqdm import tqdm
+import os
 
 # Define function to generate 8-channel synthetic image
 # 定义生成8通道伪图像的函数
@@ -136,16 +137,33 @@ class SequenceDataset(Dataset):
         return combined_image, target
 
 
-# Load datasets
-# 加载数据集
-train_data = pd.read_csv("data/merged_data_all.csv")
+# --------------------------------------------------------------------------------
+# 데이터 로딩 및 DataLoader 생성
+# --------------------------------------------------------------------------------
+# 학습 데이터는 전체 train 데이터를 사용
+print("--- Loading Training Data ---")
+train_data = pd.read_csv("data/merged_all_train.csv")
+print(f"Training data samples: {len(train_data)}")
 
-# Create data loaders
-# 创建数据加载器
+# 검증 데이터도 전체 val 데이터를 사용
+print("--- Loading Validation Data ---")
+val_files = [
+    "data/merged_pridict1_mutated_val.csv",
+    "data/merged_pridict2_HEK293_mutated_val.csv",
+    "data/merged_pridict2_K562_mutated_val.csv"
+]
+val_df_list = [pd.read_csv(file) for file in val_files]
+val_data = pd.concat(val_df_list, ignore_index=True)
+print(f"Validation data samples: {len(val_data)}")
+
+# 데이터 로더 생성
+BATCH_SIZE = 32
+NUM_WORKERS = 2
 train_dataset = SequenceDataset(train_data)
-
-train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True, num_workers=2)
-
+train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, num_workers=NUM_WORKERS)
+val_dataset = SequenceDataset(val_data)
+validation_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=NUM_WORKERS)
+print("\nDataLoaders are ready for training.")
 
 # Initialize model with orthogonal initialization
 # 使用正交初始化初始化模型
@@ -282,30 +300,52 @@ def evaluate_metrics(true_labels, pred_labels):
     return metrics
 
 
-# Training loop
-# 训练循环
+# --------------------------------------------------------------------------------
+# 학습 및 검증 루프 (tqdm, 체크포인팅 추가)
+# --------------------------------------------------------------------------------
 epochs = 200
-results = []  # Store training results/存储训练结果
+best_val_loss = float('inf') 
+save_dir = "trained_model"
+os.makedirs(save_dir, exist_ok=True)
 
+print("\n--- Starting Training ---")
 for epoch in range(epochs):
     # Training phase
-    # 训练阶段
     model.train()
-    running_loss = 0.0
-    for image, target in train_loader:
+    running_train_loss = 0.0
+    train_progress_bar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs} [Train]")
+    for image, target in train_progress_bar:
         image, target = image.to(device), target.to(device)
-        
         optimizer.zero_grad()
         output = model(image)
         loss = criterion(output, target)
         loss.backward()
         optimizer.step()
-        running_loss += loss.item()
+        running_train_loss += loss.item()
+        train_progress_bar.set_postfix(loss=loss.item())
 
-    avg_loss = running_loss / len(train_loader)
-    print(f"Epoch {epoch + 1}/{epochs}, Loss: {avg_loss:.4f}")
+    avg_train_loss = running_train_loss / len(train_loader)
+
+    # Validation Phase
+    model.eval()
+    running_val_loss = 0.0
+    val_progress_bar = tqdm(validation_loader, desc=f"Epoch {epoch+1}/{epochs} [Val]")
+    with torch.no_grad():
+        for image, target in val_progress_bar:
+            image, target = image.to(device), target.to(device)
+            output = model(image)
+            loss = criterion(output, target)
+            running_val_loss += loss.item()
+            val_progress_bar.set_postfix(loss=loss.item())
+            
+    avg_val_loss = running_val_loss / len(validation_loader)
     
-# Save trained model
-# 保存训练好的模型
-torch.save(model.state_dict(), "PrimeNet/PrimeNet1.pth")
-print(f"Model saved to PrimeNet/PrimeNet1.pth")
+    # 최고 성능 모델 저장
+    if avg_val_loss < best_val_loss:
+        best_val_loss = avg_val_loss
+        save_path = os.path.join(save_dir, "retrained_original_model.pth")
+        torch.save(model.state_dict(), save_path)
+        print(f"\nEpoch {epoch + 1}: Validation loss improved to {avg_val_loss:.4f}. Model saved to {save_path}")
+
+print("\nTraining finished.")
+print(f"Best validation loss achieved: {best_val_loss:.4f}")

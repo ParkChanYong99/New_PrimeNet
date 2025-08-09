@@ -204,7 +204,7 @@ class SequenceDataset(Dataset):
         # 根据目标标签构造目标张量。
         target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
         return combined_image, target
-
+'''
 # --------------------------------------------------------------------------------
 # Load test data and create DataLoader.
 # 加载测试数据并创建DataLoader以便批量处理。
@@ -216,6 +216,19 @@ test_dataset = SequenceDataset(test_data)  # Create a SequenceDataset instance.
                                           # 创建SequenceDataset实例。
 test_loader = DataLoader(test_dataset, batch_size=128, shuffle=False)  # Create DataLoader with batch size 128.
                                                                        # 使用批量大小128创建DataLoader，不进行乱序。
+'''
+print("--- Loading Combined Test Data ---")
+test_files = [
+    "data/merged_pridict1_mutated_test.csv",
+    "data/merged_pridict2_HEK293_mutated_test.csv",
+    "data/merged_pridict2_K562_mutated_test.csv"
+]
+test_df_list = [pd.read_csv(file) for file in test_files]
+test_data = pd.concat(test_df_list, ignore_index=True)
+print(f"Total test data samples: {len(test_data)}")
+
+test_dataset = SequenceDataset(test_data)
+test_loader = DataLoader(test_dataset, batch_size=128, shuffle=False)
 
 # --------------------------------------------------------------------------------
 # Set device for computation.
@@ -233,7 +246,7 @@ model = PrimeNet().to(device)  # Initialize the PrimeNet model and move it to th
 # Load the state dictionary containing pre-trained weights.
 # 加载保存的预训练权重（state_dict）。
 #state_dict = torch.load('PrimeNet/PrimeNet.pth', map_location=device, weights_only=True)
-state_dict = torch.load('PrimeNet.pth', map_location=device, weights_only=True)
+state_dict = torch.load('trained_model/retrained_original_model.pth', map_location=device, weights_only=True)
 
 # If the model was saved using multiple GPUs, remove the "module." prefix.
 # 如果权重保存时使用了多GPU模式，则去除参数名中的“module.”前缀。
