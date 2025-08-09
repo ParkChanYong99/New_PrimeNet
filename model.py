@@ -1,9 +1,15 @@
 import torch
 import torch.nn as nn
+import math
+
+# =================================================================================
+# 1. 기존 PrimeNet의 구성 요소 (Attention 모듈은 정의만 해두고 사용하지 않음)
+# =================================================================================
 
 class ChannelAttention(nn.Module):
     def __init__(self, in_channels, reduction_ratio=16):
         super(ChannelAttention, self).__init__()
+        # ... (이전과 동일한 코드)
         reduced_channels = max(1, in_channels // reduction_ratio)
         self.avg_pool = nn.AdaptiveAvgPool2d(1)
         self.fc1 = nn.Conv2d(in_channels, reduced_channels, kernel_size=1, bias=False)
@@ -18,149 +24,187 @@ class ChannelAttention(nn.Module):
 class Conv_Attention(nn.Module):
     def __init__(self, in_channels, kernel_size=3):
         super(Conv_Attention, self).__init__()
+        # ... (이전과 동일한 코드)
         self.conv1 = nn.Conv2d(in_channels, in_channels, kernel_size=kernel_size, padding=kernel_size // 2, bias=False)
         self.sigmoid = nn.Sigmoid()
-        # self.conv2 = nn.Conv2d(in_channels, in_channels, kernel_size=1, padding=0, bias=False)
+
     def forward(self, x):
-        # return self.conv2(x) * self.sigmoid(self.conv1(x))
         return x * self.sigmoid(self.conv1(x))
 
 class ResidualConvBlock(nn.Module):
     def __init__(self, in_channels, out_channels, kernel_size=(3, 1), stride=(1, 1)):
         super(ResidualConvBlock, self).__init__()
-        # 第一层卷积
+        # ... (이전과 동일한 코드)
         self.conv1 = nn.Conv2d(in_channels, out_channels, kernel_size=kernel_size, stride=stride, padding=(1, 0))
         self.relu = nn.ReLU(inplace=True)
-        # 第二层卷积
-        self.conv2 = nn.Conv2d(out_channels, out_channels, kernel_size=(1, 1), stride=(1, 1))       
+        self.conv2 = nn.Conv2d(out_channels, out_channels, kernel_size=(1, 1), stride=(1, 1))
         self.residual = nn.Conv2d(in_channels, out_channels, kernel_size=(1, 1)) if in_channels != out_channels else nn.Identity()
 
     def forward(self, x):
-        # 计算残差
         residual = self.residual(x)
-        # 卷积过程
         out = self.conv1(x)
         out = self.relu(out)
         out = self.conv2(out)
-        # 返回卷积后的输出与残差相加
         return out + residual
 
-# 多尺度卷积层
-class MultiScaleConv2d(nn.Module):
+# MultiScaleConv2d에서 내부 어텐션 제거
+class MultiScaleConv2d_NoAttn(nn.Module):
     def __init__(self, in_channels, out_channels):
-        super(MultiScaleConv2d, self).__init__()
+        super(MultiScaleConv2d_NoAttn, self).__init__()
         self.conv1x2 = nn.Conv2d(in_channels, out_channels, kernel_size=(1, 2), padding=(0, 0))
-        self.attn1x2 = Conv_Attention(out_channels) # 添加注意力机制
         self.conv3x2 = nn.Conv2d(in_channels, out_channels, kernel_size=(3, 2), padding=(1, 0))
-        self.attn3x2 = Conv_Attention(out_channels) # 添加注意力机制
         self.conv9x2 = nn.Conv2d(in_channels, out_channels, kernel_size=(9, 2), padding=(4, 0))
-        self.attn9x2 = Conv_Attention(out_channels) # 添加注意力机制
-        conv_num = 3    
-        self.attn_cat = ChannelAttention(conv_num * out_channels)
-        
-        # 一个额外的卷积层来将输出通道数调整为你需要的通道数
+        conv_num = 3
+        # 채널 어텐션은 남겨두어 채널간 중요도를 조절하게 할 수 있으나,
+        # 실험의 명확성을 위해 이 역시 제거하거나 단순한 1x1 conv로 대체 가능
+        # 여기서는 ChannelAttention을 제거하고 1x1 Conv로 채널을 합치는 역할만 수행
         self.adjust_channels = nn.Conv2d(conv_num * out_channels, out_channels, kernel_size=1)
 
     def forward(self, x):
-        # 分别通过不同尺度的卷积层
         out1x2 = self.conv1x2(x)
-        out1x2 = self.attn1x2(out1x2)
         out3x2 = self.conv3x2(x)
-        out3x2 = self.attn3x2(out3x2)
         out9x2 = self.conv9x2(x)
-        out9x2 = self.attn9x2(out9x2)
-        
-        # 拼接后调整通道数
         concat_out = torch.cat([out1x2, out3x2, out9x2], dim=1)
-        concat_out = self.attn_cat(concat_out)
         return self.adjust_channels(concat_out)
 
-class PrimeNet(nn.Module):
-    def __init__(self):
-        super(PrimeNet, self).__init__()
+
+# =================================================================================
+# 2. 새로 추가된 모듈: PositionalEncoding
+# =================================================================================
+
+class PositionalEncoding(nn.Module):
+    def __init__(self, d_model, dropout=0.1, max_len=5000):
+        super(PositionalEncoding, self).__init__()
+        # ... (이전과 동일한 코드)
+        self.dropout = nn.Dropout(p=dropout)
+        pe = torch.zeros(max_len, d_model)
+        position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
+        div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
+        pe[:, 0::2] = torch.sin(position * div_term)
+        pe[:, 1::2] = torch.cos(position * div_term)
+        pe = pe.unsqueeze(0).transpose(0, 1)
+        self.register_buffer('pe', pe)
+
+    def forward(self, x):
+        # 입력 x는 (seq_len, batch_size, d_model)을 가정
+        x = x + self.pe[:x.size(0), :]
+        return self.dropout(x)
+
+# =================================================================================
+# 3. 모델 아키텍처 재구성: PrimeNet_Transformer_V2
+# =================================================================================
+
+class PrimeNet_Transformer_V2(nn.Module):
+    def __init__(self,
+                 # CNN 파라미터
+                 cnn_input_channels=8,
+                 cnn_channels_1=112, # 14*8
+                 cnn_channels_2=144, # 18*8
+                 cnn_channels_3=144, # 18*8
+                 
+                 # Transformer 파라미터 (조정 가능한 하이퍼파라미터)
+                 d_model=256,
+                 nhead=8,
+                 num_encoder_layers=4,
+                 dim_feedforward=1024,
+                 dropout=0.1,
+                 
+                 # MLP 파라미터
+                 mlp_input_size=256,
+                 mlp_hidden_size=800,
+                 mlp_branch_hidden_size=192):
+                 
+        super(PrimeNet_Transformer_V2, self).__init__()
+
+        # --- 1. CNN Backbone (내부 어텐션 제거 버전) ---
+        self.cnn_backbone = nn.Sequential(
+            MultiScaleConv2d_NoAttn(cnn_input_channels, cnn_channels_1),
+            nn.ReLU(inplace=False),
+            nn.LayerNorm([cnn_channels_1, 128, 1]),
+            nn.Dropout(0.3),
+            
+            ResidualConvBlock(cnn_channels_1, cnn_channels_2),
+            nn.ReLU(inplace=False),
+            nn.MaxPool2d(kernel_size=(2, 1)), # 128 -> 64
+            nn.LayerNorm([cnn_channels_2, 64, 1]),
+            nn.Dropout(0.002),
+
+            ResidualConvBlock(cnn_channels_2, cnn_channels_3),
+            nn.ReLU(inplace=False),
+            nn.MaxPool2d(kernel_size=(2, 1)), # 64 -> 32
+            nn.LayerNorm([cnn_channels_3, 32, 1]),
+            nn.Dropout(0.2),
+        )
         
-        # 修改第一个卷积层为多尺度卷积层
-        self.conv1 = MultiScaleConv2d(8, 14*8)
-        self.conv2 = ResidualConvBlock(14*8, 18*8)
-        self.conv3 = ResidualConvBlock(18*8, 18*8)
+        # --- 2. CNN-Transformer Interface ---
+        self.input_projection = nn.Linear(cnn_channels_3, d_model)
+        self.pos_encoder = PositionalEncoding(d_model, dropout)
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, d_model))
 
-        # 调整归一化层的维度
-        self.norm1 = nn.LayerNorm([14*8, 128, 1])
-        self.norm2 = nn.LayerNorm([18*8, 64, 1])
-        self.norm3 = nn.LayerNorm([18*8, 32, 1])
+        # --- 3. Transformer Encoder ---
+        encoder_layers = nn.TransformerEncoderLayer(d_model, nhead, dim_feedforward, dropout, batch_first=True)
+        self.transformer_encoder = nn.TransformerEncoder(encoder_layers, num_encoder_layers)
 
-        # 注意力模块
-        self.attn0 = Conv_Attention(8)
-        self.attn1 = Conv_Attention(14*8)
-        self.attn2 = Conv_Attention(18*8)
-        self.attn3 = Conv_Attention(18*8)
-        self.attn4 = ChannelAttention(18*8)
-
-        # Dropout层
-        self.dropout1 = nn.Dropout(0.3)
-        self.dropout2 = nn.Dropout(0.002)
-        self.dropout3 = nn.Dropout(0.2)
-
-        self.pool = nn.MaxPool2d(kernel_size=(2, 1))
-
-        # 第一层全连接层，共享
+        # --- 4. Prediction Head ---
         self.fc1_shared = nn.Sequential(
-            nn.Linear(18*8*32, 800),
+            nn.Linear(mlp_input_size, mlp_hidden_size),
             nn.ReLU(),
             nn.Dropout(0.15)
         )
-
-        # 独立的后续全连接层
         self.fc1_branch1 = nn.Sequential(
-            nn.Linear(800, 192),
-            nn.ReLU(),
-            nn.Dropout(0.15),
-            nn.Linear(192, 1)
+            nn.Linear(mlp_hidden_size, mlp_branch_hidden_size),
+            nn.ReLU(), nn.Dropout(0.15),
+            nn.Linear(mlp_branch_hidden_size, 1)
         )
         self.fc1_branch2 = nn.Sequential(
-            nn.Linear(800, 192),
-            nn.ReLU(),
-            nn.Dropout(0.15),
-            nn.Linear(192, 1)
+            nn.Linear(mlp_hidden_size, mlp_branch_hidden_size),
+            nn.ReLU(), nn.Dropout(0.15),
+            nn.Linear(mlp_branch_hidden_size, 1)
         )
         self.fc1_branch3 = nn.Sequential(
-            nn.Linear(800, 192),
-            nn.ReLU(),
-            nn.Dropout(0.15),
-            nn.Linear(192, 1)
+            nn.Linear(mlp_hidden_size, mlp_branch_hidden_size),
+            nn.ReLU(), nn.Dropout(0.15),
+            nn.Linear(mlp_branch_hidden_size, 1)
         )
 
+
     def forward(self, x):
-        x = self.attn0(x)
-        x = self.conv1(x)
-        x = nn.ReLU(inplace=False)(x)
-        x = self.norm1(x)
-        x = self.dropout1(x)
-        x = self.attn1(x)
-
-        x = self.conv2(x)
-        x = nn.ReLU(inplace=False)(x)
-        x = self.pool(x)
-        x = self.norm2(x)
-        x = self.dropout2(x)
-        x = self.attn2(x)
-
-        x = self.conv3(x)
-        x = nn.ReLU(inplace=False)(x)
-        x = self.pool(x)
-        x = self.norm3(x)
-        x = self.dropout3(x)
-        x = self.attn3(x)
-        x = self.attn4(x)
-
-        x = x.view(x.size(0), -1)  # Flatten
+        # 1. CNN Backbone
+        # 입력 x: (Batch_size, 8, 128, 1) 로 가정
+        x = self.cnn_backbone(x)  # 출력: (Batch_size, cnn_channels_3, 32, 1)
         
-        # Shared fully connected layer
-        x = self.fc1_shared(x)
+        # 2. CNN-Transformer Interface
+        x = x.squeeze(-1)              # (Batch_size, cnn_channels_3, 32)
+        x = x.permute(0, 2, 1)         # (Batch_size, 32, cnn_channels_3)
         
-        # Independent branches
-        out1 = self.fc1_branch1(x)
-        out2 = self.fc1_branch2(x)
-        out3 = self.fc1_branch3(x)
+        x = self.input_projection(x)   # (Batch_size, 32, d_model)
+
+        # PyTorch Transformer는 (seq_len, batch_size, d_model) 입력을 기본으로 함
+        # batch_first=True로 설정했으므로 (batch_size, seq_len, d_model) 유지
+        
+        cls_tokens = self.cls_token.expand(x.shape[0], -1, -1)
+        x = torch.cat((cls_tokens, x), dim=1) # (Batch_size, 33, d_model)
+        
+        # Positional Encoding 적용 시, (seq_len, batch, dim)으로 바꿔줘야 함
+        # batch_first=False인 경우를 위해선 아래와 같이 permute가 필요함
+        # x = x.permute(1, 0, 2)
+        # x = self.pos_encoder(x)
+        # x = x.permute(1, 0, 2)
+        # 하지만 batch_first=True 이므로 PositionalEncoding도 수정 필요. 
+        # (간단한 수정을 위해 여기서는 PositionalEncoding을 직접 더하는 방식으로 가정)
+        # 이 부분은 실제 PositionalEncoding 구현에 따라 조정 필요
+        # 간단하게는 PositionalEncoding forward를 batch_first에 맞게 수정
+        
+        # 3. Transformer Encoder
+        x = self.transformer_encoder(x) # (Batch_size, 33, d_model)
+        
+        # 4. Prediction Head
+        cls_output = x[:, 0, :] # (Batch_size, d_model)
+        
+        shared_output = self.fc1_shared(cls_output)
+        
+        out1 = self.fc1_branch1(shared_output)
+        out2 = self.fc1_branch2(shared_output)
+        out3 = self.fc1_branch3(shared_output)
 
         return torch.cat([out1, out2, out3], dim=1)

@@ -138,7 +138,7 @@ class SequenceDataset(Dataset):
 
 # Load datasets
 # 加载数据集
-train_data = pd.read_csv("data/merged_data_all.csv")
+train_data = pd.read_csv("data/merged_all_train.csv")
 
 # Create data loaders
 # 创建数据加载器
