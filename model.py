@@ -94,7 +94,7 @@ class PositionalEncoding(nn.Module):
 # 3. 모델 아키텍처 재구성: PrimeNet_Transformer_V2
 # =================================================================================
 
-class PrimeNet_Transformer_V2(nn.Module):
+class PrimeNet(nn.Module):
     def __init__(self,
                  # CNN 파라미터
                  cnn_input_channels=8,
@@ -114,7 +114,7 @@ class PrimeNet_Transformer_V2(nn.Module):
                  mlp_hidden_size=800,
                  mlp_branch_hidden_size=192):
                  
-        super(PrimeNet_Transformer_V2, self).__init__()
+        super(PrimeNet, self).__init__()
 
         # --- 1. CNN Backbone (내부 어텐션 제거 버전) ---
         self.cnn_backbone = nn.Sequential(
