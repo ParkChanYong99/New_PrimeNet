@@ -128,15 +128,9 @@ class SequenceDataset(Dataset):
 
         # Combine images and convert to tensor
         # 合并图像并转换为张量
-        #기존
-        #combined_image = np.concatenate((image1, image2), axis=2)
-        #combined_image = torch.tensor(combined_image, dtype=torch.float32).permute(1, 0, 2)
-        # 수정 코드
-        # WT와 ED를 채널 방향으로 합쳐 채널 수를 16으로 만듭니다.
-        # (128, 8, 1) 두 개를 합치면 (128, 16, 1)이 됩니다.
-        combined_image = np.concatenate((image1, image2), axis=1) 
-        # 최종적으로 (채널, 길이, 1) 형태로 변환합니다. -> (16, 128, 1)
+        combined_image = np.concatenate((image1, image2), axis=2)
         combined_image = torch.tensor(combined_image, dtype=torch.float32).permute(1, 0, 2)
+
         # Target values (three editing metrics)
         # 目标值（三个编辑指标）
         target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
@@ -349,7 +343,7 @@ for epoch in range(epochs):
     # 최고 성능 모델 저장
     if avg_val_loss < best_val_loss:
         best_val_loss = avg_val_loss
-        save_path = os.path.join(save_dir, "hybrid_model.pth")
+        save_path = os.path.join(save_dir, "retrained_original_model.pth")
         torch.save(model.state_dict(), save_path)
         print(f"\nEpoch {epoch + 1}: Validation loss improved to {avg_val_loss:.4f}. Model saved to {save_path}")
 
