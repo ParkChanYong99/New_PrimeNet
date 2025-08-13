@@ -75,19 +75,25 @@ class MultiScaleConv2d_NoAttn(nn.Module):
 class PositionalEncoding(nn.Module):
     def __init__(self, d_model, dropout=0.1, max_len=5000):
         super(PositionalEncoding, self).__init__()
-        # ... (이전과 동일한 코드)
         self.dropout = nn.Dropout(p=dropout)
+
+        # pe shape: (1, max_len, d_model) for batch_first=True
         pe = torch.zeros(max_len, d_model)
         position = torch.arange(0, max_len, dtype=torch.float).unsqueeze(1)
         div_term = torch.exp(torch.arange(0, d_model, 2).float() * (-math.log(10000.0) / d_model))
         pe[:, 0::2] = torch.sin(position * div_term)
         pe[:, 1::2] = torch.cos(position * div_term)
-        pe = pe.unsqueeze(0).transpose(0, 1)
+        
+        # --- !!! 수정된 부분 !!! ---
+        # .transpose(0, 1)을 제거하여 shape을 (1, 5000, 256)으로 유지합니다.
+        pe = pe.unsqueeze(0) 
         self.register_buffer('pe', pe)
 
     def forward(self, x):
-        # 입력 x는 (seq_len, batch_size, d_model)을 가정
-        x = x + self.pe[:x.size(0), :]
+        # x shape: (batch_size, seq_len, d_model)
+        # self.pe의 seq_len 차원을 x의 seq_len에 맞게 슬라이싱하여 더합니다.
+        # [1, 5000, 256] -> [1, 33, 256] + [32, 33, 256] -> 브로드캐스팅으로 덧셈 가능
+        x = x + self.pe[:, :x.size(1), :]
         return self.dropout(x)
 
 # =================================================================================
@@ -185,15 +191,7 @@ class PrimeNet(nn.Module):
         cls_tokens = self.cls_token.expand(x.shape[0], -1, -1)
         x = torch.cat((cls_tokens, x), dim=1) # (Batch_size, 33, d_model)
         
-        # Positional Encoding 적용 시, (seq_len, batch, dim)으로 바꿔줘야 함
-        # batch_first=False인 경우를 위해선 아래와 같이 permute가 필요함
-        # x = x.permute(1, 0, 2)
-        # x = self.pos_encoder(x)
-        # x = x.permute(1, 0, 2)
-        # 하지만 batch_first=True 이므로 PositionalEncoding도 수정 필요. 
-        # (간단한 수정을 위해 여기서는 PositionalEncoding을 직접 더하는 방식으로 가정)
-        # 이 부분은 실제 PositionalEncoding 구현에 따라 조정 필요
-        # 간단하게는 PositionalEncoding forward를 batch_first에 맞게 수정
+        x = self.pos_encoder(x)
         
         # 3. Transformer Encoder
         x = self.transformer_encoder(x) # (Batch_size, 33, d_model)

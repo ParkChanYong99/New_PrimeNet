@@ -264,7 +264,8 @@ Args/参数:
 
 # Initialize optimizer and loss function
 # 初始化优化器和损失函数
-base_optimizer = optim.Adam(model.parameters(), lr=0.0008)
+#base_optimizer = optim.Adam(model.parameters(), lr=0.0008)
+base_optimizer = optim.Adam(model.parameters(), lr=0.0001) # 학습률 낮춤
 optimizer = Lookahead(base_optimizer, k=5, alpha=0.666)
 criterion = nn.MSELoss()
 
@@ -320,6 +321,11 @@ for epoch in range(epochs):
         output = model(image)
         loss = criterion(output, target)
         loss.backward()
+
+        # --- 추가된 부분 ---
+        # 가중치의 그래디언트가 너무 커지는 것을 방지하여 학습을 안정화시킵니다.
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+        
         optimizer.step()
         running_train_loss += loss.item()
         train_progress_bar.set_postfix(loss=loss.item())
@@ -343,7 +349,7 @@ for epoch in range(epochs):
     # 최고 성능 모델 저장
     if avg_val_loss < best_val_loss:
         best_val_loss = avg_val_loss
-        save_path = os.path.join(save_dir, "retrained_original_model.pth")
+        save_path = os.path.join(save_dir, "hybrid_model.pth")
         torch.save(model.state_dict(), save_path)
         print(f"\nEpoch {epoch + 1}: Validation loss improved to {avg_val_loss:.4f}. Model saved to {save_path}")
 
