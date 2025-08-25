@@ -15,7 +15,7 @@ import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 from scipy.stats import spearmanr
-from model import PrimeNet # <--- 중요: DNABERT 입력에 맞게 수정된 model.py를 임포트해야 합니다.
+from model import PrimeNet # <--- 중요: DNABERT 입력(in_channels=772)에 맞게 수정된 model.py를 임포트해야 합니다.
 import ast
 from tqdm import tqdm
 import os
@@ -30,7 +30,7 @@ class SequenceDataset(Dataset):
     """
     def __init__(self, data, data_name, embedding_dir="data/dnabert2_embeddings", target_length=128, embedding_dim=768):
         self.data = data
-        self.data_name = data_name  # 'train', 'val', or 'test'
+        self.data_name = data_name  # 'train' 또는 'val'
         self.embedding_dir = embedding_dir
         self.target_length = target_length
         self.embedding_dim = embedding_dim
@@ -49,13 +49,11 @@ class SequenceDataset(Dataset):
             initial_embedding = np.load(initial_emb_path)
             mutated_embedding = np.load(mutated_emb_path)
         except FileNotFoundError:
-            # 만약 파일이 없다면 0으로 채운 임시 배열을 반환 (에러 방지)
-            print(f"Warning: Embedding file not found for index {idx}. Returning zeros.")
+            print(f"Warning: Embedding file not found for index {idx} in {self.data_name}. Returning zeros.")
             initial_embedding = np.zeros((self.target_length, self.embedding_dim))
             mutated_embedding = np.zeros((self.target_length, self.embedding_dim))
 
-        # --- 2. 임베딩 길이를 target_length에 맞게 패딩/절삭 ---
-        # (preprocess.py에서 이미 처리되었을 수 있지만, 안전을 위해 추가)
+        # --- 2. 임베딩 길이 통일 ---
         def pad_or_truncate(emb, length, dim):
             if emb.shape[0] >= length:
                 return emb[:length, :]
@@ -71,22 +69,51 @@ class SequenceDataset(Dataset):
         initial_other = np.zeros((self.target_length, num_other_channels))
         mutated_other = np.zeros((self.target_length, num_other_channels))
 
-        # (부가 정보 인코딩 로직은 generate_synthetic_image에서 가져옴)
-        for i, state in enumerate(row['initial_dnase']):
+        # Initial 이미지의 부가 정보
+        for i, state in enumerate(str(row['initial_dnase'])):
             if i < self.target_length: initial_other[i, 0] = 1 if state == 'Y' else 0
-        for i, state in enumerate(row['initial_methylation']):
+        for i, state in enumerate(str(row['initial_methylation'])):
             if i < self.target_length: initial_other[i, 1] = 1 if state == 'Y' else 0
-        # ... (Location 정보도 동일한 방식으로 initial_other와 mutated_other에 채워넣어야 함) ...
+        
+        if isinstance(row['protospacerlocation_only_initial'], str):
+            try:
+                loc_info = ast.literal_eval(row['protospacerlocation_only_initial'])
+                for i in range(loc_info[0], loc_info[1] + 4):
+                    if i-1 >= 0 and i-1 < self.target_length: initial_other[i-1, 2] = 1
+            except (ValueError, SyntaxError): pass
+        if isinstance(row['RT_initial_location'], str):
+            try:
+                loc_info = ast.literal_eval(row['RT_initial_location'])
+                for i in range(loc_info[0], loc_info[1] + 1):
+                    if i-1 >= 0 and i-1 < self.target_length: initial_other[i-1, 3] = 1
+            except (ValueError, SyntaxError): pass
 
-        # --- 4. DNABERT 임베딩과 부가 정보를 결합하여 최종 이미지 생성 ---
+        # Mutated 이미지의 부가 정보
+        for i, state in enumerate(str(row['mutated_dnase'])):
+            if i < self.target_length: mutated_other[i, 0] = 1 if state == 'Y' else 0
+        for i, state in enumerate(str(row['mutated_methylation'])):
+            if i < self.target_length: mutated_other[i, 1] = 1 if state == 'Y' else 0
+
+        if isinstance(row['PBSlocation'], str):
+            try:
+                loc_info = ast.literal_eval(row['PBSlocation'])
+                for i in range(loc_info[0], loc_info[1] + 1):
+                    if i-1 >= 0 and i-1 < self.target_length: mutated_other[i-1, 2] = 1
+            except (ValueError, SyntaxError): pass
+        if isinstance(row['RT_mutated_location'], str):
+            try:
+                loc_info = ast.literal_eval(row['RT_mutated_location'])
+                for i in range(loc_info[0], loc_info[1] + 1):
+                    if i-1 >= 0 and i-1 < self.target_length: mutated_other[i-1, 3] = 1
+            except (ValueError, SyntaxError): pass
+
+        # --- 4. 최종 이미지 생성 ---
         image1 = np.concatenate([initial_embedding, initial_other], axis=1).reshape(self.target_length, -1, 1)
         image2 = np.concatenate([mutated_embedding, mutated_other], axis=1).reshape(self.target_length, -1, 1)
         
-        # 이미지 결합 및 텐서 변환
         combined_image = np.concatenate((image1, image2), axis=2)
         combined_image = torch.tensor(combined_image, dtype=torch.float32).permute(1, 0, 2)
 
-        # Target 값
         target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
         return combined_image, target
 
@@ -99,9 +126,8 @@ val_files = ["data/merged_pridict1_mutated_val.csv", "data/merged_pridict2_HEK29
 val_data = pd.concat([pd.read_csv(f) for f in val_files], ignore_index=True)
 print(f"Training samples: {len(train_data)}, Validation samples: {len(val_data)}")
 
-# 데이터 로더 생성
 BATCH_SIZE = 32
-NUM_WORKERS = 2 # 디스크 I/O가 주 작업이므로 0보다 큰 값 사용 가능
+NUM_WORKERS = 2 
 train_dataset = SequenceDataset(train_data, data_name="train")
 train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, num_workers=NUM_WORKERS)
 val_dataset = SequenceDataset(val_data, data_name="val")
@@ -111,14 +137,43 @@ print("\nDataLoaders are ready for training.")
 # --------------------------------------------------------------------------------
 # 모델, 옵티마이저 등 설정
 # --------------------------------------------------------------------------------
-# ... (orthogonal_init, Lookahead 클래스 정의는 기존과 동일) ...
+def orthogonal_init(layer):
+    if isinstance(layer, nn.Linear) or isinstance(layer, nn.Conv2d):
+        torch.nn.init.orthogonal_(layer.weight)
+        if layer.bias is not None:
+            torch.nn.init.constant_(layer.bias, 0)
+
+class Lookahead(optim.Optimizer):
+    # ... (내용 생략 - 기존 코드와 동일) ...
+    def __init__(self, base_optimizer, k=5, alpha=0.5):
+        if not 0.0 <= alpha <= 1.0: raise ValueError(f'Invalid alpha: {alpha}')
+        if not k >= 1: raise ValueError(f'Invalid k: {k}')
+        self.optimizer = base_optimizer
+        self.k = k
+        self.alpha = alpha
+        self.param_groups = self.optimizer.param_groups
+        self.state = {}
+        self.slow_weights = [[p.clone().detach() for p in group['params']] for group in self.param_groups]
+        for w in self.slow_weights:
+            for p in w: p.requires_grad = False
+        self.counter = 0
+    def step(self, closure=None):
+        loss = self.optimizer.step(closure)
+        self.counter += 1
+        if self.counter % self.k == 0:
+            for group, slow_weights in zip(self.param_groups, self.slow_weights):
+                for p, q in zip(group['params'], slow_weights):
+                    q.data.add_(p.data - q.data, alpha=self.alpha)
+                    p.data.copy_(q.data)
+        return loss
+    def zero_grad(self): self.optimizer.zero_grad()
+
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = PrimeNet().to(device)
 model.apply(orthogonal_init)
 
-# DNABERT와 같은 복잡한 특징을 사용하는 모델은 더 낮은 학습률이 안정적입니다.
-base_optimizer = optim.Adam(model.parameters(), lr=0.0001) # 학습률 조정
+base_optimizer = optim.Adam(model.parameters(), lr=0.0001) # DNABERT에 맞는 낮은 학습률
 optimizer = Lookahead(base_optimizer, k=5, alpha=0.666)
 criterion = nn.MSELoss()
 
@@ -133,6 +188,7 @@ print("\n--- Starting Training with DNABERT-2 Embeddings ---")
 
 for epoch in range(epochs):
     model.train()
+    running_train_loss = 0.0
     train_progress_bar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs} [Train]")
     for image, target in train_progress_bar:
         image, target = image.to(device), target.to(device)
@@ -142,9 +198,10 @@ for epoch in range(epochs):
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
         optimizer.step()
+        running_train_loss += loss.item()
         train_progress_bar.set_postfix(loss=loss.item())
 
-    avg_train_loss = # (running_loss 계산 로직 필요)
+    avg_train_loss = running_train_loss / len(train_loader)
 
     model.eval()
     running_val_loss = 0.0
@@ -159,11 +216,13 @@ for epoch in range(epochs):
     
     avg_val_loss = running_val_loss / len(validation_loader)
     
+    print(f"Epoch {epoch + 1}/{epochs} Summary | Train Loss: {avg_train_loss:.4f} | Val Loss: {avg_val_loss:.4f}")
+    
     if avg_val_loss < best_val_loss:
         best_val_loss = avg_val_loss
         save_path = os.path.join(save_dir, "dnabert2_model.pth")
         torch.save(model.state_dict(), save_path)
-        print(f"\nEpoch {epoch + 1}: Val loss improved to {avg_val_loss:.4f}. Model saved to {save_path}")
+        print(f"---> Validation loss improved to {avg_val_loss:.4f}. Model saved to {save_path}")
 
 print("\nTraining finished.")
 print(f"Best validation loss achieved: {best_val_loss:.4f}")

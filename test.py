@@ -13,14 +13,13 @@ import torch
 import torch.nn as nn
 from torch.utils.data import Dataset, DataLoader
 from scipy.stats import spearmanr, pearsonr
-from model import PrimeNet # <--- 중요: DNABERT 입력에 맞게 수정된 (in_channels=772) model.py를 임포트해야 합니다.
+from model import PrimeNet # <--- 중요: DNABERT 입력(in_channels=772)에 맞게 수정된 model.py를 임포트해야 합니다.
 import ast
 from tqdm import tqdm
 import os
 
 # --------------------------------------------------------------------------------
 # DNABERT-2 임베딩을 로드하여 하이브리드 이미지를 생성하는 Dataset 클래스
-# (train.py에서 사용했던 클래스와 동일)
 # --------------------------------------------------------------------------------
 class SequenceDataset(Dataset):
     """
@@ -63,11 +62,49 @@ class SequenceDataset(Dataset):
         initial_embedding = pad_or_truncate(initial_embedding, self.target_length, self.embedding_dim)
         mutated_embedding = pad_or_truncate(mutated_embedding, self.target_length, self.embedding_dim)
 
-        # --- 3. 다른 부가 정보(4채널) 이미지 생성 ---
+        # --- 3. 다른 부가 정보(4채널)를 이미지 형태로 생성 ---
         num_other_channels = 4
         initial_other = np.zeros((self.target_length, num_other_channels))
         mutated_other = np.zeros((self.target_length, num_other_channels))
-        # (부가 정보 인코딩 로직은 이전 답변의 train.py 부분을 참고하여 여기에 채워넣어야 합니다)
+
+        # --- !!! 완성된 부가 정보 인코딩 로직 !!! ---
+        # Initial 이미지의 부가 정보
+        for i, state in enumerate(str(row['initial_dnase'])):
+            if i < self.target_length: initial_other[i, 0] = 1 if state == 'Y' else 0
+        for i, state in enumerate(str(row['initial_methylation'])):
+            if i < self.target_length: initial_other[i, 1] = 1 if state == 'Y' else 0
+        
+        if isinstance(row['protospacerlocation_only_initial'], str):
+            try:
+                loc_info = ast.literal_eval(row['protospacerlocation_only_initial'])
+                for i in range(loc_info[0], loc_info[1] + 4):
+                    if i-1 >= 0 and i-1 < self.target_length: initial_other[i-1, 2] = 1
+            except (ValueError, SyntaxError): pass
+        if isinstance(row['RT_initial_location'], str):
+            try:
+                loc_info = ast.literal_eval(row['RT_initial_location'])
+                for i in range(loc_info[0], loc_info[1] + 1):
+                    if i-1 >= 0 and i-1 < self.target_length: initial_other[i-1, 3] = 1
+            except (ValueError, SyntaxError): pass
+
+        # Mutated 이미지의 부가 정보
+        for i, state in enumerate(str(row['mutated_dnase'])):
+            if i < self.target_length: mutated_other[i, 0] = 1 if state == 'Y' else 0
+        for i, state in enumerate(str(row['mutated_methylation'])):
+            if i < self.target_length: mutated_other[i, 1] = 1 if state == 'Y' else 0
+
+        if isinstance(row['PBSlocation'], str):
+            try:
+                loc_info = ast.literal_eval(row['PBSlocation'])
+                for i in range(loc_info[0], loc_info[1] + 1):
+                    if i-1 >= 0 and i-1 < self.target_length: mutated_other[i-1, 2] = 1
+            except (ValueError, SyntaxError): pass
+        if isinstance(row['RT_mutated_location'], str):
+            try:
+                loc_info = ast.literal_eval(row['RT_mutated_location'])
+                for i in range(loc_info[0], loc_info[1] + 1):
+                    if i-1 >= 0 and i-1 < self.target_length: mutated_other[i-1, 3] = 1
+            except (ValueError, SyntaxError): pass
 
         # --- 4. 최종 이미지 생성 ---
         image1 = np.concatenate([initial_embedding, initial_other], axis=1).reshape(self.target_length, -1, 1)
@@ -88,11 +125,10 @@ test_files = [
     "data/merged_pridict2_HEK293_mutated_test.csv",
     "data/merged_pridict2_K562_mutated_test.csv"
 ]
-test_df_list = [pd.read_csv(file) for file in test_files]
+test_df_list = [pd.read_csv(f) for f in test_files]
 test_data = pd.concat(test_df_list, ignore_index=True)
 print(f"Total test data samples: {len(test_data)}")
 
-# data_name을 "test"로 정확히 지정해주는 것이 중요합니다.
 test_dataset = SequenceDataset(test_data, data_name="test")
 test_loader = DataLoader(test_dataset, batch_size=128, shuffle=False, num_workers=2)
 
@@ -102,8 +138,6 @@ test_loader = DataLoader(test_dataset, batch_size=128, shuffle=False, num_worker
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = PrimeNet().to(device)
 
-# --- !!! 가장 중요한 수정 부분 !!! ---
-# train.py에서 학습하고 저장한 새로운 DNABERT-2 모델의 경로를 지정합니다.
 model_path = "trained_model/dnabert2_model.pth" 
 print(f"Loading trained model weights from: {model_path}")
 state_dict = torch.load(model_path, map_location=device)
@@ -113,17 +147,30 @@ if list(state_dict.keys())[0].startswith('module.'):
 model.load_state_dict(state_dict)
 
 # --------------------------------------------------------------------------------
-# Evaluation logic (수정 필요 없음)
+# --- !!! 수정된 부분: evaluate_metrics 함수 정의 추가 !!! ---
 # --------------------------------------------------------------------------------
-# ... (evaluate_metrics 함수 정의는 기존과 동일) ...
+def evaluate_metrics(true_labels, pred_labels):
+    true_labels = np.array(true_labels)
+    pred_labels = np.array(pred_labels)
+    metrics = {}
+    labels = ["Validly_Edited", "Unedited", "Erroneously_Edited"]
 
+    for i, label in enumerate(labels):
+        pearson_corr, _ = pearsonr(true_labels[:, i], pred_labels[:, i])
+        spearman_corr, _ = spearmanr(true_labels[:, i], pred_labels[:, i])
+        metrics[label] = {'Pearson': pearson_corr, 'Spearman': spearman_corr}
+        
+    return metrics
+
+# --------------------------------------------------------------------------------
+# Model evaluation on test data.
+# --------------------------------------------------------------------------------
 model.eval()
 true_labels, pred_labels = [], []
 test_loss = 0.0
 criterion = nn.MSELoss()
 
 with torch.no_grad():
-    # tqdm을 추가하여 테스트 진행 상황을 시각적으로 확인
     for image, target in tqdm(test_loader, desc="Testing with DNABERT-2 model"):
         image, target = image.to(device), target.to(device)
         output = model(image).squeeze()
