@@ -15,297 +15,224 @@ import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
 from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
 from scipy.stats import spearmanr
-from model import PrimeNet
+from model import TransformerPrimeNet # <--- 중요: 새로운 Transformer 모델을 임포트합니다.
 import ast
+from tqdm import tqdm
+import os
 
-
-# Define function to generate 8-channel synthetic image
-# 定义生成8通道伪图像的函数
-def generate_synthetic_image(dna_seq, dnase_seq, methylation_seq, protospacerlocation=None, RT_initial_location=None, PBSlocation=None, RT_mutated_location=None, target_length=128):
-    """
-    Generate 8-channel synthetic image for deep learning model input
-    生成8通道伪图像，用于深度学习模型输入
-    
-    Args/参数:
-        dna_seq: DNA sequence (A/G/T/C) / DNA序列 (A/G/T/C)
-        dnase_seq: DNase accessibility states (Y/N) / DNase可及性状态 (Y/N)
-        methylation_seq: Methylation states (Y/N) / 甲基化状态 (Y/N)
-        protospacerlocation: Protospacer location range / Protospacer位置范围
-        RT_initial_location: Reverse transcriptase initial location range / 逆转录酶初始位置范围
-        PBSlocation: PBS location range / PBS位置范围
-        RT_mutated_location: Reverse transcriptase mutated location range / 逆转录酶突变位置范围
-        target_length: Target sequence length (default 128) / 目标序列长度 (默认128)
-    """
-    synthetic_image = np.zeros((target_length, 8, 1))  # 8 channels for different features/8个通道表示不同特征
-
-    # Encode DNA sequence (Channels 0-3)
-    # 编码DNA序列（通道0-3）
-    for i, base in enumerate(dna_seq):
-        if base == 'A':
-            synthetic_image[i, 0, 0] = 1
-        elif base == 'G':
-            synthetic_image[i, 1, 0] = 1
-        elif base == 'T':
-            synthetic_image[i, 2, 0] = 1
-        elif base == 'C':
-            synthetic_image[i, 3, 0] = 1
-
-    # Encode DNase accessibility (Channel 4)
-    # 编码DNase可及性（通道4）
-    for i, state in enumerate(dnase_seq):
-        synthetic_image[i, 4, 0] = 1 if state == 'Y' else 0
-
-    # Encode methylation status (Channel 5)
-    # 编码甲基化状态（通道5）
-    for i, state in enumerate(methylation_seq):
-        synthetic_image[i, 5, 0] = 1 if state == 'Y' else 0
-
-    # Encode location ranges (Channels 6-7)
-    # 编码位置区间信息（通道6-7）
-    if protospacerlocation:
-        protospacerlocation = ast.literal_eval(protospacerlocation)
-        for i in range(protospacerlocation[0], protospacerlocation[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 6, 0] = 1
-        for i in range(protospacerlocation[1]+1, protospacerlocation[1] + 4):
-            if i < target_length:
-                synthetic_image[i-1, 6, 0] = 1
-    
-    if RT_initial_location:
-        RT_initial_location = ast.literal_eval(RT_initial_location)
-        for i in range(RT_initial_location[0], RT_initial_location[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 7, 0] = 1
-
-    if PBSlocation:
-        PBSlocation = ast.literal_eval(PBSlocation)
-        for i in range(PBSlocation[0], PBSlocation[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 6, 0] = 1
-
-    if RT_mutated_location:
-        RT_mutated_location = ast.literal_eval(RT_mutated_location)
-        for i in range(RT_mutated_location[0], RT_mutated_location[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 7, 0] = 1
-                
-    return synthetic_image
-
-
-# Custom Dataset class for sequence data
-# 自定义序列数据集类
+# --------------------------------------------------------------------------------
+# Transformer 모델 입력을 위한 새로운 Dataset 클래스
+# --------------------------------------------------------------------------------
 class SequenceDataset(Dataset):
     """
-    Custom dataset for loading and processing sequence data
-    自定义数据集类，用于加载和处理序列数据
+    Prepares data for the TransformerPrimeNet model.
+    - Converts DNA sequences to integer tensors.
+    - Encodes other features into a separate tensor.
+    TransformerPrimeNet 모델을 위한 데이터를 준비합니다.
+    - DNA 서열을 정수 텐서로 변환합니다.
+    - 다른 부가 정보들을 별도의 텐서로 인코딩합니다.
     """
-    def __init__(self, data):
+    def __init__(self, data, target_length=128):
         self.data = data
+        self.target_length = target_length
+        # DNA 염기를 정수로 변환하는 사전 (0은 패딩(padding)용)
+        self.dna_map = {'N': 0, 'A': 1, 'C': 2, 'G': 3, 'T': 4}
 
     def __len__(self):
         return len(self.data)
 
     def __getitem__(self, idx):
         row = self.data.iloc[idx]
+
+        # --- 1. DNA 서열을 정수(integer) 시퀀스로 변환 ---
+        def dna_to_tensor(seq_str):
+            seq = [self.dna_map.get(base, 0) for base in str(seq_str)]
+            seq += [0] * (self.target_length - len(seq))
+            return torch.tensor(seq[:self.target_length], dtype=torch.long)
         
-        # Generate synthetic images for initial and mutated sequences
-        # 生成初始和突变序列的合成图像
-        image1 = generate_synthetic_image(
-            dna_seq=row['wide_initial_target'],
-            dnase_seq=row['initial_dnase'],
-            methylation_seq=row['initial_methylation'],
-            protospacerlocation=row['protospacerlocation_only_initial'],
-            RT_initial_location=row['RT_initial_location']
-        )
-        image2 = generate_synthetic_image(
-            dna_seq=row['wide_mutated_target'],
-            dnase_seq=row['mutated_dnase'],
-            methylation_seq=row['mutated_methylation'],
-            PBSlocation=row['PBSlocation'],
-            RT_mutated_location=row['RT_mutated_location']
-        )
+        initial_dna = dna_to_tensor(row['wide_initial_target'])
+        mutated_dna = dna_to_tensor(row['wide_mutated_target'])
 
-        # Combine images and convert to tensor
-        # 合并图像并转换为张量
-        combined_image = np.concatenate((image1, image2), axis=2)
-        combined_image = torch.tensor(combined_image, dtype=torch.float32).permute(1, 0, 2)
+        # --- 2. 부가 정보(4채널)를 텐서로 변환 ---
+        def other_features_to_tensor(row, type_prefix):
+            other = np.zeros((self.target_length, 4), dtype=np.float32)
+            
+            # 컬럼 이름에 맞게 부가 정보 인코딩
+            if type_prefix == 'initial':
+                for i, state in enumerate(str(row['initial_dnase'])):
+                    if i < self.target_length: other[i, 0] = 1 if state == 'Y' else 0
+                for i, state in enumerate(str(row['initial_methylation'])):
+                    if i < self.target_length: other[i, 1] = 1 if state == 'Y' else 0
+                if isinstance(row['protospacerlocation_only_initial'], str):
+                    try:
+                        loc = ast.literal_eval(row['protospacerlocation_only_initial'])
+                        for i in range(loc[0], loc[1] + 4):
+                            if i-1 >= 0 and i-1 < self.target_length: other[i-1, 2] = 1
+                    except (ValueError, SyntaxError): pass
+                if isinstance(row['RT_initial_location'], str):
+                    try:
+                        loc = ast.literal_eval(row['RT_initial_location'])
+                        for i in range(loc[0], loc[1] + 1):
+                            if i-1 >= 0 and i-1 < self.target_length: other[i-1, 3] = 1
+                    except (ValueError, SyntaxError): pass
+            else: # mutated
+                for i, state in enumerate(str(row['mutated_dnase'])):
+                    if i < self.target_length: other[i, 0] = 1 if state == 'Y' else 0
+                for i, state in enumerate(str(row['mutated_methylation'])):
+                    if i < self.target_length: other[i, 1] = 1 if state == 'Y' else 0
+                if isinstance(row['PBSlocation'], str):
+                    try:
+                        loc = ast.literal_eval(row['PBSlocation'])
+                        for i in range(loc[0], loc[1] + 1):
+                            if i-1 >= 0 and i-1 < self.target_length: other[i-1, 2] = 1
+                    except (ValueError, SyntaxError): pass
+                if isinstance(row['RT_mutated_location'], str):
+                    try:
+                        loc = ast.literal_eval(row['RT_mutated_location'])
+                        for i in range(loc[0], loc[1] + 1):
+                            if i-1 >= 0 and i-1 < self.target_length: other[i-1, 3] = 1
+                    except (ValueError, SyntaxError): pass
+            
+            return torch.tensor(other, dtype=torch.float)
 
-        # Target values (three editing metrics)
-        # 目标值（三个编辑指标）
+        initial_other = other_features_to_tensor(row, 'initial')
+        mutated_other = other_features_to_tensor(row, 'mutated')
+
+        # --- 3. Target 값 ---
         target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
-        return combined_image, target
 
+        return {
+            'initial_dna': initial_dna, 'initial_other': initial_other,
+            'mutated_dna': mutated_dna, 'mutated_other': mutated_other,
+            'target': target
+        }
 
-# Load datasets
-# 加载数据集
-train_data = pd.read_csv("data/merged_data_all.csv")
+# --------------------------------------------------------------------------------
+# 데이터 로딩 및 DataLoader 생성
+# --------------------------------------------------------------------------------
+print("--- Loading Training & Validation Data ---")
+train_data = pd.read_csv("data/merged_all_train.csv")
+val_files = ["data/merged_pridict1_mutated_val.csv", "data/merged_pridict2_HEK293_mutated_val.csv", "data/merged_pridict2_K562_mutated_val.csv"]
+val_data = pd.concat([pd.read_csv(f) for f in val_files], ignore_index=True)
+print(f"Training samples: {len(train_data)}, Validation samples: {len(val_data)}")
 
-# Create data loaders
-# 创建数据加载器
+BATCH_SIZE = 32
+NUM_WORKERS = 2
 train_dataset = SequenceDataset(train_data)
+train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, num_workers=NUM_WORKERS)
+val_dataset = SequenceDataset(val_data)
+validation_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False, num_workers=NUM_WORKERS)
+print("\nDataLoaders are ready for training.")
 
-train_loader = DataLoader(train_dataset, batch_size=32, shuffle=True, num_workers=2)
-
-
-# Initialize model with orthogonal initialization
-# 使用正交初始化初始化模型
+# --------------------------------------------------------------------------------
+# 모델, 옵티마이저 등 설정
+# --------------------------------------------------------------------------------
 def orthogonal_init(layer):
-    """Apply orthogonal initialization to linear/conv layers/对线性/卷积层应用正交初始化"""
     if isinstance(layer, nn.Linear) or isinstance(layer, nn.Conv2d):
         torch.nn.init.orthogonal_(layer.weight)
-        if layer.bias is not None:
-            torch.nn.init.constant_(layer.bias, 0)
+        if layer.bias is not None: torch.nn.init.constant_(layer.bias, 0)
 
-# Detect available device
-# 检测可用设备
-device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-print(device)
-
-# Initialize model and apply initialization
-# 初始化模型并应用初始化
-model = PrimeNet().to(device)
-model.apply(orthogonal_init)
-
-
-# Lookahead optimizer implementation
-# Lookahead优化器实现
-class Lookahead(torch.optim.Optimizer):
-    """
-Implements Lookahead Optimizer Algorithm with dual-weight update mechanism
-实现具有双权重更新机制的Lookahead优化器算法
-
-Key Characteristics/核心特性:
-1. Maintains both fast weights (base optimizer) and slow weights (lookahead)
-   同时维护快速权重（基础优化器）和慢速权重（lookahead）
-2. Performs periodic synchronization between two weight sets
-   定期执行两个权重集的同步
-3. Reduces optimization variance and stabilizes training
-   降低优化方差并稳定训练过程
-
-Args/参数:
-    base_optimizer: Inner optimizer for fast updates (e.g. Adam, SGD)
-                    基础优化器，负责快速权重更新（如Adam, SGD）
-    k (int): Number of fast steps between slow updates 
-             慢速权重更新间隔步数（默认5步）
-    alpha (float): Linear interpolation coefficient (slow_weights = slow_weights + alpha * (fast_weights - slow_weights))
-                  慢速权重更新时的线性插值系数（默认0.5）
-    """
+class Lookahead(optim.Optimizer):
+    # ... (내용 생략 - 기존 코드와 동일) ...
     def __init__(self, base_optimizer, k=5, alpha=0.5):
-        if not 0.0 <= alpha <= 1.0:
-            raise ValueError("alpha must be in [0, 1]")
-        if not k >= 1:
-            raise ValueError("k must be at least 1")
-
+        if not 0.0 <= alpha <= 1.0: raise ValueError(f'Invalid alpha: {alpha}')
+        if not k >= 1: raise ValueError(f'Invalid k: {k}')
         self.optimizer = base_optimizer
         self.k = k
         self.alpha = alpha
         self.param_groups = self.optimizer.param_groups
-        self.slow_weights = [[p.clone().detach() for p in group['params']] for group in self.param_groups]
-        for w in self.slow_weights:
-            for p in w:
-                p.requires_grad = False
-        self.counter = 0
-
-        # Initialize base optimizer
-        # 初始化基础优化器
-        defaults = {"k": k, "alpha": alpha}
-        super().__init__(self.param_groups, defaults)
-
+        self.state = {}
+        super().__init__(self.param_groups, {})
     def step(self, closure=None):
-        """Perform optimization step/执行优化步骤"""
         loss = self.optimizer.step(closure)
+        if not hasattr(self, 'counter'):
+            self.counter = 0
+            self.slow_weights = [[p.clone().detach() for p in group['params']] for group in self.param_groups]
+            for w in self.slow_weights:
+                for p in w: p.requires_grad = False
         self.counter += 1
-
         if self.counter % self.k == 0:
-            # Save base optimizer state
-            # 保存基础优化器状态
-            base_state = {
-                p: (self.optimizer.state[p]['exp_avg'], 
-                    self.optimizer.state[p]['exp_avg_sq'])
-                for p in self.optimizer.param_groups[0]['params']
-            }
-
-            # Update slow weights
-            # 更新慢权重
             for group, slow_weights in zip(self.param_groups, self.slow_weights):
                 for p, q in zip(group['params'], slow_weights):
                     q.data.add_(p.data - q.data, alpha=self.alpha)
                     p.data.copy_(q.data)
-            
-            # Restore base optimizer state
-            # 恢复基础优化器状态
-            for p in self.optimizer.param_groups[0]['params']:
-                self.optimizer.state[p]['exp_avg'], self.optimizer.state[p]['exp_avg_sq'] = base_state[p]
-        
         return loss
+    def zero_grad(self): self.optimizer.zero_grad()
 
-    def zero_grad(self, set_to_none=False):
-        """Clear gradients/清空梯度"""
-        self.optimizer.zero_grad(set_to_none=set_to_none)
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+# --- 모델 생성 부분을 새로운 Transformer 모델로 변경 ---
+model = TransformerPrimeNet().to(device)
+model.apply(orthogonal_init)
 
-
-# Initialize optimizer and loss function
-# 初始化优化器和损失函数
-base_optimizer = optim.Adam(model.parameters(), lr=0.0008)
-optimizer = Lookahead(base_optimizer, k=5, alpha=0.666)
+# Transformer 모델에 맞는 낮은 학습률로 시작
+base_optimizer = optim.Adam(model.parameters(), lr=0.0001) # 0.0001
+optimizer = Lookahead(base_optimizer, k=5, alpha=0.5)
 criterion = nn.MSELoss()
 
-
-# Define evaluation metrics function
-# 定义评估指标函数
-def evaluate_metrics(true_labels, pred_labels):
-    """
-    Calculate evaluation metrics for each target
-    计算每个预测目标的评估指标
-    
-    Returns/返回:
-        Dictionary containing metrics for each target
-        包含每个目标指标的结果字典
-    """
-    true_labels = np.array(true_labels)
-    pred_labels = np.array(pred_labels)
-    
-    metrics = {}
-    for i, label in enumerate(["Validly_Edited", "Unedited", "Erroneously_Edited"]):
-        mse = mean_squared_error(true_labels[:, i], pred_labels[:, i])
-        mae = mean_absolute_error(true_labels[:, i], pred_labels[:, i])
-        r2 = r2_score(true_labels[:, i], pred_labels[:, i])
-        spearman_corr = spearmanr(true_labels[:, i], pred_labels[:, i]).correlation
-        
-        metrics[label] = {
-            'MSE': mse,
-            'MAE': mae,
-            'R2': r2,
-            'Spearman': spearman_corr
-        }
-    
-    return metrics
-
-
-# Training loop
-# 训练循环
+# --------------------------------------------------------------------------------
+# 학습 및 검증 루프 (새로운 모델 입력 방식에 맞게 수정)
+# --------------------------------------------------------------------------------
 epochs = 200
-results = []  # Store training results/存储训练结果
+best_val_loss = float('inf') 
+save_dir = "trained_model"
+os.makedirs(save_dir, exist_ok=True)
+print("\n--- Starting Training for TransformerPrimeNet ---")
 
 for epoch in range(epochs):
-    # Training phase
-    # 训练阶段
     model.train()
-    running_loss = 0.0
-    for image, target in train_loader:
-        image, target = image.to(device), target.to(device)
+    running_train_loss = 0.0
+    train_progress_bar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs} [Train]")
+    for batch in train_progress_bar:
+        # 딕셔너리에서 각 텐서를 꺼내 GPU로 이동
+        initial_dna = batch['initial_dna'].to(device)
+        initial_other = batch['initial_other'].to(device)
+        mutated_dna = batch['mutated_dna'].to(device)
+        mutated_other = batch['mutated_other'].to(device)
+        target = batch['target'].to(device)
         
         optimizer.zero_grad()
-        output = model(image)
+        # 모델에 키워드 인자로 데이터 전달
+        output = model(
+            initial_dna=initial_dna, initial_other=initial_other,
+            mutated_dna=mutated_dna, mutated_other=mutated_other
+        )
         loss = criterion(output, target)
         loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
         optimizer.step()
-        running_loss += loss.item()
+        running_train_loss += loss.item()
+        train_progress_bar.set_postfix(loss=loss.item())
 
-    avg_loss = running_loss / len(train_loader)
-    print(f"Epoch {epoch + 1}/{epochs}, Loss: {avg_loss:.4f}")
+    avg_train_loss = running_train_loss / len(train_loader)
+
+    model.eval()
+    running_val_loss = 0.0
+    val_progress_bar = tqdm(validation_loader, desc=f"Epoch {epoch+1}/{epochs} [Val]")
+    with torch.no_grad():
+        for batch in val_progress_bar:
+            initial_dna = batch['initial_dna'].to(device)
+            initial_other = batch['initial_other'].to(device)
+            mutated_dna = batch['mutated_dna'].to(device)
+            mutated_other = batch['mutated_other'].to(device)
+            target = batch['target'].to(device)
+            
+            output = model(
+                initial_dna=initial_dna, initial_other=initial_other,
+                mutated_dna=mutated_dna, mutated_other=mutated_other
+            )
+            loss = criterion(output, target)
+            running_val_loss += loss.item()
+            val_progress_bar.set_postfix(loss=loss.item())
+            
+    avg_val_loss = running_val_loss / len(validation_loader)
     
-# Save trained model
-# 保存训练好的模型
-torch.save(model.state_dict(), "PrimeNet/PrimeNet1.pth")
-print(f"Model saved to PrimeNet/PrimeNet1.pth")
+    print(f"Epoch {epoch + 1}/{epochs} Summary | Train Loss: {avg_train_loss:.4f} | Val Loss: {avg_val_loss:.4f}")
+    
+    if avg_val_loss < best_val_loss:
+        best_val_loss = avg_val_loss
+        save_path = os.path.join(save_dir, "transformer_model.pth")
+        torch.save(model.state_dict(), save_path)
+        print(f"---> Validation loss improved to {avg_val_loss:.4f}. Model saved to {save_path}")
+
+print("\nTraining finished.")
+print(f"Best validation loss achieved: {best_val_loss:.4f}")
