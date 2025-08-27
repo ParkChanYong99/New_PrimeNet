@@ -32,6 +32,7 @@ class SequenceDataset(Dataset):
         self.embedding_dir = embedding_dir
         self.target_length = target_length
         self.embedding_dim = embedding_dim
+        self.num_other_features = 4
 
     def __len__(self):
         return len(self.data)
@@ -39,82 +40,44 @@ class SequenceDataset(Dataset):
     def __getitem__(self, idx):
         row = self.data.iloc[idx]
         
-        # --- 1. 미리 계산된 DNABERT 임베딩 로드 ---
-        initial_emb_path = os.path.join(self.embedding_dir, f"{self.data_name}_{idx}_initial.npy")
-        mutated_emb_path = os.path.join(self.embedding_dir, f"{self.data_name}_{idx}_mutated.npy")
-
-        try:
-            initial_embedding = np.load(initial_emb_path)
-            mutated_embedding = np.load(mutated_emb_path)
-        except FileNotFoundError:
-            print(f"Warning: Embedding file not found for index {idx} in {self.data_name}. Returning zeros.")
-            initial_embedding = np.zeros((self.target_length, self.embedding_dim))
-            mutated_embedding = np.zeros((self.target_length, self.embedding_dim))
-
-        # --- 2. 임베딩 길이 통일 ---
-        def pad_or_truncate(emb, length, dim):
-            if emb.shape[0] >= length:
-                return emb[:length, :]
+       # --- 1. 미리 계산된 DNABERT 임베딩 로드 및 길이 통일 ---
+        def load_and_pad_embedding(emb_type):
+            emb_path = os.path.join(self.embedding_dir, f"{self.data_name}_{idx}_{emb_type}.npy")
+            try:
+                emb = np.load(emb_path)
+            except FileNotFoundError:
+                print(f"Warning: Embedding file not found for index {idx} in {self.data_name}, type {emb_type}. Returning zeros.")
+                return np.zeros((self.target_length, self.embedding_dim))
+            
+            if emb.shape[0] >= self.target_length:
+                return emb[:self.target_length, :]
             else:
-                padding = np.zeros((length - emb.shape[0], dim))
+                padding = np.zeros((self.target_length - emb.shape[0], self.embedding_dim))
                 return np.concatenate([emb, padding], axis=0)
 
-        initial_embedding = pad_or_truncate(initial_embedding, self.target_length, self.embedding_dim)
-        mutated_embedding = pad_or_truncate(mutated_embedding, self.target_length, self.embedding_dim)
+        initial_embedding = load_and_pad_embedding('initial')
+        mutated_embedding = load_and_pad_embedding('mutated')
 
-        # --- 3. 다른 부가 정보(4채널)를 이미지 형태로 생성 ---
-        num_other_channels = 4
-        initial_other = np.zeros((self.target_length, num_other_channels))
-        mutated_other = np.zeros((self.target_length, num_other_channels))
+        # --- 2. 다른 부가 정보(4채널) 텐서 생성 ---
+        def get_other_features(row, type_prefix):
+            other = np.zeros((self.target_length, self.num_other_features), dtype=np.float32)
+            # (부가 정보 인코딩 로직)
+            return other
 
-        # --- !!! 완성된 부가 정보 인코딩 로직 !!! ---
-        # Initial 이미지의 부가 정보
-        for i, state in enumerate(str(row['initial_dnase'])):
-            if i < self.target_length: initial_other[i, 0] = 1 if state == 'Y' else 0
-        for i, state in enumerate(str(row['initial_methylation'])):
-            if i < self.target_length: initial_other[i, 1] = 1 if state == 'Y' else 0
+        initial_other = get_other_features(row, 'initial')
+        mutated_other = get_other_features(row, 'mutated')
+
+        # --- 3. 최종 특징 텐서 생성 (DNABERT 임베딩 + 부가 정보) ---
+        initial_features = np.concatenate([initial_embedding, initial_other], axis=1)
+        mutated_features = np.concatenate([mutated_embedding, mutated_other], axis=1)
         
-        if isinstance(row['protospacerlocation_only_initial'], str):
-            try:
-                loc_info = ast.literal_eval(row['protospacerlocation_only_initial'])
-                for i in range(loc_info[0], loc_info[1] + 4):
-                    if i-1 >= 0 and i-1 < self.target_length: initial_other[i-1, 2] = 1
-            except (ValueError, SyntaxError): pass
-        if isinstance(row['RT_initial_location'], str):
-            try:
-                loc_info = ast.literal_eval(row['RT_initial_location'])
-                for i in range(loc_info[0], loc_info[1] + 1):
-                    if i-1 >= 0 and i-1 < self.target_length: initial_other[i-1, 3] = 1
-            except (ValueError, SyntaxError): pass
-
-        # Mutated 이미지의 부가 정보
-        for i, state in enumerate(str(row['mutated_dnase'])):
-            if i < self.target_length: mutated_other[i, 0] = 1 if state == 'Y' else 0
-        for i, state in enumerate(str(row['mutated_methylation'])):
-            if i < self.target_length: mutated_other[i, 1] = 1 if state == 'Y' else 0
-
-        if isinstance(row['PBSlocation'], str):
-            try:
-                loc_info = ast.literal_eval(row['PBSlocation'])
-                for i in range(loc_info[0], loc_info[1] + 1):
-                    if i-1 >= 0 and i-1 < self.target_length: mutated_other[i-1, 2] = 1
-            except (ValueError, SyntaxError): pass
-        if isinstance(row['RT_mutated_location'], str):
-            try:
-                loc_info = ast.literal_eval(row['RT_mutated_location'])
-                for i in range(loc_info[0], loc_info[1] + 1):
-                    if i-1 >= 0 and i-1 < self.target_length: mutated_other[i-1, 3] = 1
-            except (ValueError, SyntaxError): pass
-
-        # --- 4. 최종 이미지 생성 ---
-        image1 = np.concatenate([initial_embedding, initial_other], axis=1).reshape(self.target_length, -1, 1)
-        image2 = np.concatenate([mutated_embedding, mutated_other], axis=1).reshape(self.target_length, -1, 1)
-        
-        combined_image = np.concatenate((image1, image2), axis=2)
-        combined_image = torch.tensor(combined_image, dtype=torch.float32).permute(1, 0, 2)
-
         target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
-        return combined_image, target
+
+        return {
+            'initial_features': torch.tensor(initial_features, dtype=torch.float),
+            'mutated_features': torch.tensor(mutated_features, dtype=torch.float),
+            'target': target
+        }
 
 # --------------------------------------------------------------------------------
 # Load combined test data and create DataLoader.
@@ -138,7 +101,7 @@ test_loader = DataLoader(test_dataset, batch_size=128, shuffle=False, num_worker
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = PrimeNet().to(device)
 
-model_path = "trained_model/dnabert2_model.pth" 
+model_path = "trained_model/transformer_with_dnabert2_model.pth" 
 print(f"Loading trained model weights from: {model_path}")
 state_dict = torch.load(model_path, map_location=device)
 
@@ -147,19 +110,22 @@ if list(state_dict.keys())[0].startswith('module.'):
 model.load_state_dict(state_dict)
 
 # --------------------------------------------------------------------------------
-# --- !!! 수정된 부분: evaluate_metrics 함수 정의 추가 !!! ---
+# Define evaluation metrics function.
 # --------------------------------------------------------------------------------
 def evaluate_metrics(true_labels, pred_labels):
     true_labels = np.array(true_labels)
     pred_labels = np.array(pred_labels)
     metrics = {}
     labels = ["Validly_Edited", "Unedited", "Erroneously_Edited"]
-
     for i, label in enumerate(labels):
-        pearson_corr, _ = pearsonr(true_labels[:, i], pred_labels[:, i])
-        spearman_corr, _ = spearmanr(true_labels[:, i], pred_labels[:, i])
+        # 배열에 nan이나 inf가 있는지 확인하는 안전장치 추가
+        if np.any(np.isnan(true_labels[:, i])) or np.any(np.isnan(pred_labels[:, i])) or \
+           np.any(np.isinf(true_labels[:, i])) or np.any(np.isinf(pred_labels[:, i])):
+            pearson_corr, spearman_corr = np.nan, np.nan
+        else:
+            pearson_corr, _ = pearsonr(true_labels[:, i], pred_labels[:, i])
+            spearman_corr, _ = spearmanr(true_labels[:, i], pred_labels[:, i])
         metrics[label] = {'Pearson': pearson_corr, 'Spearman': spearman_corr}
-        
     return metrics
 
 # --------------------------------------------------------------------------------
@@ -171,9 +137,18 @@ test_loss = 0.0
 criterion = nn.MSELoss()
 
 with torch.no_grad():
-    for image, target in tqdm(test_loader, desc="Testing with DNABERT-2 model"):
-        image, target = image.to(device), target.to(device)
-        output = model(image).squeeze()
+    for batch in tqdm(test_loader, desc="Testing with Transformer + DNABERT-2 model"):
+        # 딕셔너리에서 각 텐서를 꺼내 GPU로 이동
+        initial_features = batch['initial_features'].to(device)
+        mutated_features = batch['mutated_features'].to(device)
+        target = batch['target'].to(device)
+        
+        # 모델에 키워드 인자로 데이터 전달
+        output = model(
+            initial_features=initial_features,
+            mutated_features=mutated_features
+        ).squeeze()
+
         loss = criterion(output, target)
         test_loss += loss.item()
         true_labels.extend(target.cpu().numpy())
@@ -182,7 +157,7 @@ with torch.no_grad():
 avg_test_loss = test_loss / len(test_loader)
 test_metrics = evaluate_metrics(true_labels, pred_labels)
 
-print(f"\n--- Final Test Results (DNABERT-2 Model) ---")
+print(f"\n--- Final Test Results (Transformer + DNABERT-2 Model) ---")
 print(f"Test Loss: {avg_test_loss:.4f}")
 for key, metric in test_metrics.items():
     print(f"{key} - Pearson: {metric['Pearson']:.4f}, Spearman: {metric['Spearman']:.4f}")

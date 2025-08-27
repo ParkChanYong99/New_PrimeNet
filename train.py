@@ -138,7 +138,7 @@ model = PrimeNet().to(device)
 model.apply(orthogonal_init)
 
 base_optimizer = optim.Adam(model.parameters(), lr=0.0001) # DNABERT에 맞는 낮은 학습률
-optimizer = Lookahead(base_optimizer, k=5, alpha=0.666)
+optimizer = Lookahead(base_optimizer, k=5, alpha=0.5)
 criterion = nn.MSELoss()
 
 # --------------------------------------------------------------------------------
