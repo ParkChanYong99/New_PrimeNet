@@ -24,111 +24,6 @@ import pickle
 
 from gensim.models import KeyedVectors
 
-# --------------------------------------------------------------------------------
-# Function: generate_synthetic_image
-# 功能：生成8通道伪图像，用于深度学习模型的输入。
-# --------------------------------------------------------------------------------
-def generate_synthetic_image(dna_seq, dnase_seq, methylation_seq, protospacerlocation=None, RT_initial_location=None, PBSlocation=None, RT_mutated_location=None, target_length=128):
-    """
-    Generate an 8-channel synthetic image for deep learning model input.
-    生成8通道伪图像，用于深度学习模型输入。
-    
-    Parameters/参数:
-        dna_seq: DNA sequence string (A/G/T/C).
-                 DNA序列字符串（由A、G、T、C组成）。
-        dnase_seq: DNase accessibility states ('Y' for yes, 'N' for no).
-                   DNase可及性状态（'Y'表示可及，'N'表示不可及）。
-        methylation_seq: Methylation states ('Y' for methylated, 'N' for unmethylated).
-                         甲基化状态（'Y'表示甲基化，'N'表示未甲基化）。
-        protospacerlocation: String representing protospacer position range, e.g., "[start, end]".
-                             表示protospacer位置范围的字符串，例如"[起始位置, 结束位置]"。
-        RT_initial_location: String representing the initial location range for reverse transcriptase.
-                             表示逆转录酶初始位置范围的字符串。
-        PBSlocation: String representing the PBS location range.
-                     表示PBS位置范围的字符串。
-        RT_mutated_location: String representing the mutated location range for reverse transcriptase.
-                             表示逆转录酶突变位置范围的字符串。
-        target_length: Integer for the target sequence length (default is 128).
-                       整数，表示目标序列长度（默认128）。
-                       
-    Returns/返回:
-        synthetic_image: A numpy array of shape (target_length, 8, 1) representing the synthetic image.
-                         一个形状为(target_length, 8, 1)的numpy数组，表示生成的伪图像。
-    """
-    synthetic_image = np.zeros((target_length, 8, 1))  # Initialize an array with zeros for 8 channels.
-                                                    # 初始化一个8通道、全零的数组。
-
-    # Encode DNA sequence into channels 0-3.
-    # 将DNA序列按碱基类型编码到通道0到3中。
-    for i, base in enumerate(dna_seq):
-        if base == 'A':
-            synthetic_image[i, 0, 0] = 1  # Channel 0 for Adenine (A).
-                                        # 通道0表示腺嘌呤（A）。
-        elif base == 'G':
-            synthetic_image[i, 1, 0] = 1  # Channel 1 for Guanine (G).
-                                        # 通道1表示鸟嘌呤（G）。
-        elif base == 'T':
-            synthetic_image[i, 2, 0] = 1  # Channel 2 for Thymine (T).
-                                        # 通道2表示胸腺嘧啶（T）。
-        elif base == 'C':
-            synthetic_image[i, 3, 0] = 1  # Channel 3 for Cytosine (C).
-                                        # 通道3表示胞嘧啶（C）。
-
-    # Encode DNase accessibility into channel 4.
-    # 将DNase可及性状态编码到通道4中：'Y'记为1，否则记为0。
-    for i, state in enumerate(dnase_seq):
-        synthetic_image[i, 4, 0] = 1 if state == 'Y' else 0
-
-    # Encode methylation state into channel 5.
-    # 将甲基化状态编码到通道5中：'Y'记为1，否则记为0。
-    for i, state in enumerate(methylation_seq):
-        synthetic_image[i, 5, 0] = 1 if state == 'Y' else 0
-
-    # Parse and annotate interval data into channels 6 and 7.
-    # 解析并将区间数据标注到通道6和7中。
-
-    # Process protospacer location and mark on channel 6.
-    # 处理protospacer位置数据，并在通道6中标注。
-    if protospacerlocation:
-        protospacerlocation = ast.literal_eval(protospacerlocation)  # Safely parse string into list.
-                                                                       # 安全地将字符串解析为列表。
-        # Mark positions within the protospacer range.
-        # 标记protospacer范围内的位置（注意索引从0开始，因此i-1）。
-        for i in range(protospacerlocation[0], protospacerlocation[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 6, 0] = 1
-        # Extend annotation to 3 positions following the protospacer.
-        # 在protospacer结束后延伸3个位置进行标注。
-        for i in range(protospacerlocation[1]+1, protospacerlocation[1] + 4):
-            if i < target_length:
-                synthetic_image[i-1, 6, 0] = 1
-
-    # Process reverse transcriptase initial location and mark on channel 7.
-    # 处理逆转录酶初始位置数据，并在通道7中标注。
-    if RT_initial_location:
-        RT_initial_location = ast.literal_eval(RT_initial_location)
-        for i in range(RT_initial_location[0], RT_initial_location[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 7, 0] = 1
-
-    # Process PBS location and mark on channel 6.
-    # 处理PBS位置数据，并在通道6中标注。
-    if PBSlocation:
-        PBSlocation = ast.literal_eval(PBSlocation)
-        for i in range(PBSlocation[0], PBSlocation[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 6, 0] = 1
-
-    # Process mutated reverse transcriptase location and mark on channel 7.
-    # 处理逆转录酶突变位置数据，并在通道7中标注。
-    if RT_mutated_location:
-        RT_mutated_location = ast.literal_eval(RT_mutated_location)
-        for i in range(RT_mutated_location[0], RT_mutated_location[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 7, 0] = 1
-                
-    return synthetic_image  # Return the constructed synthetic image.
-                           # 返回生成的伪图像数组。
 
 # DNA 염기를 pretrained model 사용하여 임베딩하는 코드
 def generate_hybrid_image_from_pretrained(dna_seq, other_features_dict, kmer_model, k, embedding_dim, target_length=128):
@@ -236,84 +131,7 @@ class SequenceDataset(Dataset):
 
         target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
         return combined_image, target
-'''
-# --------------------------------------------------------------------------------
-# Custom Dataset Class: SequenceDataset
-# 自定义数据集类，用于加载序列数据并生成伪图像。
-# --------------------------------------------------------------------------------
-class SequenceDataset(Dataset):
-    """
-    Custom dataset class to load sequence data and generate synthetic images.
-    自定义数据集类，用于加载序列数据并生成伪图像。
-    """
-    def __init__(self, data):
-        """
-        Initialize the dataset with a pandas DataFrame.
-        用一个pandas DataFrame初始化数据集。
-        
-        Parameters/参数:
-            data: A pandas DataFrame containing sequence and annotation data.
-                  包含序列及注释数据的pandas DataFrame。
-        """
-        self.data = data  # Store the DataFrame.
-                         # 保存数据集。
 
-    def __len__(self):
-        """
-        Return the total number of samples.
-        返回数据集中样本的总数。
-        """
-        return len(self.data)
-
-    def __getitem__(self, idx):
-        """
-        Get the sample at index 'idx', generate synthetic images, and retrieve target labels.
-        根据索引获取样本，生成伪图像，并提取目标标签。
-        
-        Parameters/参数:
-            idx: Index of the sample.
-                 样本的索引。
-                 
-        Returns/返回:
-            A tuple (combined_image, target) where:
-            combined_image: The concatenated synthetic image (initial and mutated parts).
-                            初始和突变部分伪图像的合并结果。
-            target: A tensor containing the target labels.
-                    包含目标标签的张量。
-        """
-        row = self.data.iloc[idx]  # Get the row corresponding to the sample.
-                                  # 从DataFrame中获取对应样本的行数据。
-        # Generate synthetic image for the initial sequence.
-        # 为初始序列生成伪图像。
-        image1 = generate_synthetic_image(
-            dna_seq=row['wide_initial_target'],
-            dnase_seq=row['initial_dnase'],
-            methylation_seq=row['initial_methylation'],
-            protospacerlocation=row['protospacerlocation_only_initial'],
-            RT_initial_location=row['RT_initial_location']
-        )
-        # Generate synthetic image for the mutated sequence.
-        # 为突变序列生成伪图像。
-        image2 = generate_synthetic_image(
-            dna_seq=row['wide_mutated_target'],
-            dnase_seq=row['mutated_dnase'],
-            methylation_seq=row['mutated_methylation'],
-            PBSlocation=row['PBSlocation'],
-            RT_mutated_location=row['RT_mutated_location']
-        )
-
-        # Concatenate the two images along the depth dimension.
-        # 将初始与突变伪图像在深度（通道）维度上合并。
-        combined_image = np.concatenate((image1, image2), axis=2)
-        # Convert the combined numpy array to a PyTorch tensor and adjust dimensions.
-        # 将合并后的numpy数组转换为PyTorch张量，并调整维度以符合模型要求。
-        combined_image = torch.tensor(combined_image, dtype=torch.float32).permute(1, 0, 2)
-
-        # Create the target tensor from the labels.
-        # 根据目标标签构造目标张量。
-        target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
-        return combined_image, target
-'''
 # --------------------------------------------------------------------------------
 # Load test data and create DataLoader.
 # 加载测试数据并创建DataLoader以便批量处理。
@@ -361,7 +179,7 @@ model = PrimeNet().to(device)  # Initialize the PrimeNet model and move it to th
 # 加载保存的预训练权重（state_dict）。
 #state_dict = torch.load('PrimeNet/PrimeNet.pth', map_location=device, weights_only=True)
 #state_dict = torch.load('PrimeNet.pth', map_location=device, weights_only=True)
-model_path = "trained_model/PrimeNet_with_dna2vec.pth" # train.py에서 저장한 경로
+model_path = "trained_model/hybrid_with_dna2vec.pth" # train.py에서 저장한 경로
 print(f"Loading trained model weights from: {model_path}")
 state_dict = torch.load(model_path, map_location=device)
 

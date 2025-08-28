@@ -20,77 +20,6 @@ import ast
 from gensim.models import KeyedVectors
 from tqdm import tqdm
 
-# Define function to generate 8-channel synthetic image
-# 定义生成8通道伪图像的函数
-def generate_synthetic_image(dna_seq, dnase_seq, methylation_seq, protospacerlocation=None, RT_initial_location=None, PBSlocation=None, RT_mutated_location=None, target_length=128):
-    """
-    Generate 8-channel synthetic image for deep learning model input
-    生成8通道伪图像，用于深度学习模型输入
-    
-    Args/参数:
-        dna_seq: DNA sequence (A/G/T/C) / DNA序列 (A/G/T/C)
-        dnase_seq: DNase accessibility states (Y/N) / DNase可及性状态 (Y/N)
-        methylation_seq: Methylation states (Y/N) / 甲基化状态 (Y/N)
-        protospacerlocation: Protospacer location range / Protospacer位置范围
-        RT_initial_location: Reverse transcriptase initial location range / 逆转录酶初始位置范围
-        PBSlocation: PBS location range / PBS位置范围
-        RT_mutated_location: Reverse transcriptase mutated location range / 逆转录酶突变位置范围
-        target_length: Target sequence length (default 128) / 目标序列长度 (默认128)
-    """
-    synthetic_image = np.zeros((target_length, 8, 1))  # 8 channels for different features/8个通道表示不同特征
-
-    # Encode DNA sequence (Channels 0-3)
-    # 编码DNA序列（通道0-3）
-    for i, base in enumerate(dna_seq):
-        if base == 'A':
-            synthetic_image[i, 0, 0] = 1
-        elif base == 'G':
-            synthetic_image[i, 1, 0] = 1
-        elif base == 'T':
-            synthetic_image[i, 2, 0] = 1
-        elif base == 'C':
-            synthetic_image[i, 3, 0] = 1
-
-    # Encode DNase accessibility (Channel 4)
-    # 编码DNase可及性（通道4）
-    for i, state in enumerate(dnase_seq):
-        synthetic_image[i, 4, 0] = 1 if state == 'Y' else 0
-
-    # Encode methylation status (Channel 5)
-    # 编码甲基化状态（通道5）
-    for i, state in enumerate(methylation_seq):
-        synthetic_image[i, 5, 0] = 1 if state == 'Y' else 0
-
-    # Encode location ranges (Channels 6-7)
-    # 编码位置区间信息（通道6-7）
-    if protospacerlocation:
-        protospacerlocation = ast.literal_eval(protospacerlocation)
-        for i in range(protospacerlocation[0], protospacerlocation[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 6, 0] = 1
-        for i in range(protospacerlocation[1]+1, protospacerlocation[1] + 4):
-            if i < target_length:
-                synthetic_image[i-1, 6, 0] = 1
-    
-    if RT_initial_location:
-        RT_initial_location = ast.literal_eval(RT_initial_location)
-        for i in range(RT_initial_location[0], RT_initial_location[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 7, 0] = 1
-
-    if PBSlocation:
-        PBSlocation = ast.literal_eval(PBSlocation)
-        for i in range(PBSlocation[0], PBSlocation[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 6, 0] = 1
-
-    if RT_mutated_location:
-        RT_mutated_location = ast.literal_eval(RT_mutated_location)
-        for i in range(RT_mutated_location[0], RT_mutated_location[1] + 1):
-            if i < target_length:
-                synthetic_image[i-1, 7, 0] = 1
-                
-    return synthetic_image
 
 # DNA 염기를 pretrained model 사용하여 임베딩하는 코드
 def generate_hybrid_image_from_pretrained(dna_seq, other_features_dict, kmer_model, k, embedding_dim, target_length=128):
@@ -197,50 +126,7 @@ class SequenceDataset(Dataset):
 
         target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
         return combined_image, target
-'''
-# Custom Dataset class for sequence data
-# 自定义序列数据集类
-class SequenceDataset(Dataset):
-    """
-    Custom dataset for loading and processing sequence data
-    自定义数据集类，用于加载和处理序列数据
-    """
-    def __init__(self, data):
-        self.data = data
 
-    def __len__(self):
-        return len(self.data)
-
-    def __getitem__(self, idx):
-        row = self.data.iloc[idx]
-        
-        # Generate synthetic images for initial and mutated sequences
-        # 生成初始和突变序列的合成图像
-        image1 = generate_synthetic_image(
-            dna_seq=row['wide_initial_target'],
-            dnase_seq=row['initial_dnase'],
-            methylation_seq=row['initial_methylation'],
-            protospacerlocation=row['protospacerlocation_only_initial'],
-            RT_initial_location=row['RT_initial_location']
-        )
-        image2 = generate_synthetic_image(
-            dna_seq=row['wide_mutated_target'],
-            dnase_seq=row['mutated_dnase'],
-            methylation_seq=row['mutated_methylation'],
-            PBSlocation=row['PBSlocation'],
-            RT_mutated_location=row['RT_mutated_location']
-        )
-
-        # Combine images and convert to tensor
-        # 合并图像并转换为张量
-        combined_image = np.concatenate((image1, image2), axis=2)
-        combined_image = torch.tensor(combined_image, dtype=torch.float32).permute(1, 0, 2)
-
-        # Target values (three editing metrics)
-        # 目标值（三个编辑指标）
-        target = torch.tensor([row['Validly_Edited'], row['Unedited'], row['Erroneously_Edited']], dtype=torch.float32)
-        return combined_image, target
-'''
 
 # Load datasets
 # 加载数据集
@@ -362,7 +248,7 @@ Args/参数:
 
 # Initialize optimizer and loss function
 # 初始化优化器和损失函数
-base_optimizer = optim.Adam(model.parameters(), lr=0.0008)
+base_optimizer = optim.Adam(model.parameters(), lr=0.0001)
 optimizer = Lookahead(base_optimizer, k=5, alpha=0.666)
 criterion = nn.MSELoss()
 
@@ -419,6 +305,10 @@ for epoch in range(epochs):
         output = model(image)
         loss = criterion(output, target)
         loss.backward()
+
+        # 가중치의 그래디언트가 너무 커지는 것을 방지하여 학습을 안정화시킵니다.
+        torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+
         optimizer.step()
         running_loss += loss.item()
         train_progress_bar.set_postfix(loss=loss.item())
@@ -458,7 +348,7 @@ for epoch in range(epochs):
         best_val_loss = avg_val_loss
         
         # 모델의 state_dict 저장
-        save_path = "trained_model/PrimeNet_with_dna2vec.pth"
+        save_path = "trained_model/hybrid_with_dna2vec.pth"
         torch.save(model.state_dict(), save_path)
         
         print(f"Validation loss improved to {avg_val_loss:.4f}. Model saved to {save_path}")
@@ -469,4 +359,4 @@ print(f"Best validation loss achieved: {best_val_loss:.4f}")
 # Save trained model
 # 保存训练好的模型
 #torch.save(model.state_dict(), "PrimeNet/PrimeNet_with_dna2vec.pth")
-print(f"Model saved to trained_model/PrimeNet_with_dna2vec.pth")
+print(f"Model saved to trained_model/hybrid_with_dna2vec.pth")
