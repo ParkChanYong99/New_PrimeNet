@@ -233,7 +233,7 @@ model = PrimeNet().to(device)  # Initialize the PrimeNet model and move it to th
 # Load the state dictionary containing pre-trained weights.
 # 加载保存的预训练权重（state_dict）。
 #state_dict = torch.load('PrimeNet/PrimeNet.pth', map_location=device, weights_only=True)
-state_dict = torch.load('PrimeNet.pth', map_location=device, weights_only=True)
+state_dict = torch.load('PrimeNet_pridict1.pth', map_location=device, weights_only=True)
 
 # If the model was saved using multiple GPUs, remove the "module." prefix.
 # 如果权重保存时使用了多GPU模式，则去除参数名中的“module.”前缀。

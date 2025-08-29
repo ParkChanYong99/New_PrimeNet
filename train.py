@@ -138,7 +138,7 @@ class SequenceDataset(Dataset):
 
 # Load datasets
 # 加载数据集
-train_data = pd.read_csv("data/merged_data_all.csv")
+train_data = pd.read_csv("data/merged_pridict1_mutated_train.csv")
 
 # Create data loaders
 # 创建数据加载器
@@ -307,5 +307,5 @@ for epoch in range(epochs):
     
 # Save trained model
 # 保存训练好的模型
-torch.save(model.state_dict(), "PrimeNet/PrimeNet1.pth")
-print(f"Model saved to PrimeNet/PrimeNet1.pth")
+torch.save(model.state_dict(), "PrimeNet_pridict1.pth")
+print(f"Model saved to PrimeNet_pridict1.pth")
