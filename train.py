@@ -28,12 +28,13 @@ class SequenceDataset(Dataset):
     Loads pre-computed DNABERT-2 embeddings and combines them with other features.
     미리 계산된 DNABERT-2 임베딩을 로드하고 다른 특징들과 결합합니다.
     """
-    def __init__(self, data, data_name, embedding_dir="data/dnabert2_embeddings", target_length=128, embedding_dim=768):
+    def __init__(self, data, data_name, embedding_dir="data/dnabert2_embeddings_final", target_length=128, embedding_dim=768):
         self.data = data
         self.data_name = data_name  # 'train' 또는 'val'
         self.embedding_dir = embedding_dir
         self.target_length = target_length
         self.embedding_dim = embedding_dim
+        self.num_other_features = 4
 
     def __len__(self):
         return len(self.data)
@@ -48,6 +49,13 @@ class SequenceDataset(Dataset):
         try:
             initial_embedding = np.load(initial_emb_path)
             mutated_embedding = np.load(mutated_emb_path)
+            # 크기 불일치 시 에러 대신 경고 및 0으로 채움 (안전장치)
+            if initial_embedding.shape != (self.target_length, self.embedding_dim):
+                print(f"Warning: Shape mismatch for {initial_emb_path}. Using zeros.")
+                initial_embedding = np.zeros((self.target_length, self.embedding_dim))
+            if mutated_embedding.shape != (self.target_length, self.embedding_dim):
+                print(f"Warning: Shape mismatch for {mutated_emb_path}. Using zeros.")
+                mutated_embedding = np.zeros((self.target_length, self.embedding_dim))
         except FileNotFoundError:
             print(f"Warning: Embedding file not found for index {idx} in {self.data_name}. Returning zeros.")
             initial_embedding = np.zeros((self.target_length, self.embedding_dim))

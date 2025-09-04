@@ -26,7 +26,7 @@ class SequenceDataset(Dataset):
     Loads pre-computed DNABERT-2 embeddings and combines them with other features.
     미리 계산된 DNABERT-2 임베딩을 로드하고 다른 특징들과 결합합니다.
     """
-    def __init__(self, data, data_name, embedding_dir="data/dnabert2_embeddings", target_length=128, embedding_dim=768):
+    def __init__(self, data, data_name, embedding_dir="data/dnabert2_embeddings_final", target_length=128, embedding_dim=768):
         self.data = data
         self.data_name = data_name  # 'train', 'val', or 'test'
         self.embedding_dir = embedding_dir
