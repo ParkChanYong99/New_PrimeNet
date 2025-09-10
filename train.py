@@ -228,7 +228,7 @@ for epoch in range(epochs):
     
     if avg_val_loss < best_val_loss:
         best_val_loss = avg_val_loss
-        save_path = os.path.join(save_dir, "dnabert2_model.pth")
+        save_path = os.path.join(save_dir, "dnabert2_hybrid_model_highdropout.pth")
         torch.save(model.state_dict(), save_path)
         print(f"---> Validation loss improved to {avg_val_loss:.4f}. Model saved to {save_path}")
 

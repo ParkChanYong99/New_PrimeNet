@@ -138,7 +138,7 @@ test_loader = DataLoader(test_dataset, batch_size=128, shuffle=False, num_worker
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 model = PrimeNet().to(device)
 
-model_path = "trained_model/dnabert2_model.pth" 
+model_path = "trained_model/dnabert2_hybrid_model_highdropout.pth" 
 print(f"Loading trained model weights from: {model_path}")
 state_dict = torch.load(model_path, map_location=device)
 
