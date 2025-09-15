@@ -97,117 +97,84 @@ class PositionalEncoding(nn.Module):
         return self.dropout(x)
 
 # =================================================================================
-# 3. 모델 아키텍처 재구성: PrimeNet_Transformer_V2
+# 최종 제안 모델: PrimeNet_DualStream
+# - 서열 정보와 부가 정보를 분리하여 처리한 후 결합하는 구조
 # =================================================================================
 
-class PrimeNet(nn.Module):
+class PrimeNet_DualStream(nn.Module):
     def __init__(self,
-                 # CNN 파라미터
-                 cnn_input_channels=772,
-                 cnn_channels_1=512, 
-                 cnn_channels_2=256, 
-                 cnn_channels_3=256, 
+                 dnabert_embedding_dim=768, transformer_d_model=256, transformer_nhead=8,
+                 num_encoder_layers=2, dim_feedforward=512, meta_input_channels=4,
+                 meta_cnn_channels_1=64, meta_cnn_channels_2=128, fusion_mlp_hidden_size=800,
+                 branch_mlp_hidden_size=192, dropout_rate=0.5):
                  
-                 # Transformer 파라미터 (조정 가능한 하이퍼파라미터)
-                 d_model=256,
-                 nhead=8,
-                 num_encoder_layers=4,
-                 dim_feedforward=1024,
-                 dropout=0.1,
-                 
-                 # MLP 파라미터
-                 mlp_input_size=256,
-                 mlp_hidden_size=800,
-                 mlp_branch_hidden_size=192):
-                 
-        super(PrimeNet, self).__init__()
+        super(PrimeNet_DualStream, self).__init__()
 
-        # --- 1. CNN Backbone (내부 어텐션 제거 버전) ---
-        self.cnn_backbone = nn.Sequential(
-            MultiScaleConv2d_NoAttn(cnn_input_channels, cnn_channels_1),
-            nn.ReLU(inplace=False),
-            nn.LayerNorm([cnn_channels_1, 128, 1]),
-            #nn.Dropout(0.3),
-            nn.Dropout(0.5),
-            
-            ResidualConvBlock(cnn_channels_1, cnn_channels_2),
-            nn.ReLU(inplace=False),
-            nn.MaxPool2d(kernel_size=(2, 1)), # 128 -> 64
-            nn.LayerNorm([cnn_channels_2, 64, 1]),
-            #nn.Dropout(0.002),
-            nn.Dropout(0.3),
+        # --- 스트림 1: 서열 정보 처리부 (Transformer) ---
+        self.seq_input_projection = nn.Linear(dnabert_embedding_dim, transformer_d_model)
+        self.seq_pos_encoder = PositionalEncoding(transformer_d_model, dropout_rate)
+        self.cls_token = nn.Parameter(torch.zeros(1, 1, transformer_d_model))
+        encoder_layers = nn.TransformerEncoderLayer(transformer_d_model, transformer_nhead, dim_feedforward, dropout_rate, batch_first=True)
+        self.sequence_transformer = nn.TransformerEncoder(encoder_layers, num_encoder_layers)
 
-            ResidualConvBlock(cnn_channels_2, cnn_channels_3),
-            nn.ReLU(inplace=False),
-            nn.MaxPool2d(kernel_size=(2, 1)), # 64 -> 32
-            nn.LayerNorm([cnn_channels_3, 32, 1]),
-            #nn.Dropout(0.2),
-            nn.Dropout(0.4),
+        # --- 스트림 2: 부가 정보 처리부 (Small CNN) ---
+        self.meta_cnn = nn.Sequential(
+            nn.Conv2d(meta_input_channels, meta_cnn_channels_1, kernel_size=(3, 1), padding=(1, 0)),
+            nn.ReLU(),
+            nn.MaxPool2d(kernel_size=(2,1)),
+            nn.LayerNorm([meta_cnn_channels_1, 64, 1]),
+            nn.Dropout(dropout_rate),
+            ResidualConvBlock(meta_cnn_channels_1, meta_cnn_channels_2),
+            nn.ReLU(),
+            nn.MaxPool2d(kernel_size=(2,1)),
+            nn.AdaptiveAvgPool2d((1, 1))
         )
         
-        # --- 2. CNN-Transformer Interface ---
-        self.input_projection = nn.Linear(cnn_channels_3, d_model)
-        self.pos_encoder = PositionalEncoding(d_model, dropout)
-        self.cls_token = nn.Parameter(torch.zeros(1, 1, d_model))
-
-        # --- 3. Transformer Encoder ---
-        encoder_layers = nn.TransformerEncoderLayer(d_model, nhead, dim_feedforward, dropout, batch_first=True)
-        self.transformer_encoder = nn.TransformerEncoder(encoder_layers, num_encoder_layers)
-
-        # --- 4. Prediction Head ---
+        # --- 결합 및 예측 헤드 ---
+        fusion_input_dim = transformer_d_model + meta_cnn_channels_2
         self.fc1_shared = nn.Sequential(
-            nn.Linear(mlp_input_size, mlp_hidden_size),
+            nn.Linear(fusion_input_dim, fusion_mlp_hidden_size),
             nn.ReLU(),
-            #nn.Dropout(0.15)
-            nn.Dropout(0.3)
+            nn.Dropout(dropout_rate)
         )
         self.fc1_branch1 = nn.Sequential(
-            nn.Linear(mlp_hidden_size, mlp_branch_hidden_size),
-            #nn.ReLU(), nn.Dropout(0.15),
-            nn.ReLU(), nn.Dropout(0.3),
-            nn.Linear(mlp_branch_hidden_size, 1)
+            nn.Linear(fusion_mlp_hidden_size, branch_mlp_hidden_size),
+            nn.ReLU(), nn.Dropout(dropout_rate),
+            nn.Linear(branch_mlp_hidden_size, 1)
         )
         self.fc1_branch2 = nn.Sequential(
-            nn.Linear(mlp_hidden_size, mlp_branch_hidden_size),
-            #nn.ReLU(), nn.Dropout(0.15),
-            nn.ReLU(), nn.Dropout(0.3),
-            nn.Linear(mlp_branch_hidden_size, 1)
+            nn.Linear(fusion_mlp_hidden_size, branch_mlp_hidden_size),
+            nn.ReLU(), nn.Dropout(dropout_rate),
+            nn.Linear(branch_mlp_hidden_size, 1)
         )
         self.fc1_branch3 = nn.Sequential(
-            nn.Linear(mlp_hidden_size, mlp_branch_hidden_size),
-            #nn.ReLU(), nn.Dropout(0.15),
-            nn.ReLU(), nn.Dropout(0.3),
-            nn.Linear(mlp_branch_hidden_size, 1)
+            nn.Linear(fusion_mlp_hidden_size, branch_mlp_hidden_size),
+            nn.ReLU(), nn.Dropout(dropout_rate),
+            nn.Linear(branch_mlp_hidden_size, 1)
         )
 
+    # --- 두 개의 스트림을 처리하는 공유 모듈 ---
+    def process_stream(self, seq_embedding, meta_info):
+        seq_x = self.seq_input_projection(seq_embedding)
+        cls_tokens = self.cls_token.expand(seq_x.shape[0], -1, -1)
+        seq_x = torch.cat((cls_tokens, seq_x), dim=1)
+        seq_x = self.seq_pos_encoder(seq_x)
+        seq_output = self.sequence_transformer(seq_x)
+        seq_vector = seq_output[:, 0, :]
+        meta_vector = self.meta_cnn(meta_info).flatten(start_dim=1)
+        return seq_vector, meta_vector
 
-    def forward(self, x):
-        # 1. CNN Backbone
-        # 입력 x: (Batch_size, 8, 128, 1) 로 가정
-        x = self.cnn_backbone(x)  # 출력: (Batch_size, cnn_channels_3, 32, 1)
-        
-        # 2. CNN-Transformer Interface
-        x = x.squeeze(-1)              # (Batch_size, cnn_channels_3, 32)
-        x = x.permute(0, 2, 1)         # (Batch_size, 32, cnn_channels_3)
-        
-        x = self.input_projection(x)   # (Batch_size, 32, d_model)
+    # ★★★ 4개의 입력을 받는 수정된 forward 함수 ★★★
+    def forward(self, initial_seq_emb, initial_meta, mutated_seq_emb, mutated_meta):
+        initial_seq_vec, initial_meta_vec = self.process_stream(initial_seq_emb, initial_meta)
+        mutated_seq_vec, mutated_meta_vec = self.process_stream(mutated_seq_emb, mutated_meta)
 
-        # PyTorch Transformer는 (seq_len, batch_size, d_model) 입력을 기본으로 함
-        # batch_first=True로 설정했으므로 (batch_size, seq_len, d_model) 유지
+        seq_diff = initial_seq_vec - mutated_seq_vec
+        meta_diff = initial_meta_vec - mutated_meta_vec
         
-        cls_tokens = self.cls_token.expand(x.shape[0], -1, -1)
-        x = torch.cat((cls_tokens, x), dim=1) # (Batch_size, 33, d_model)
+        fusion_vector = torch.cat([seq_diff, meta_diff], dim=1)
         
-        x = self.pos_encoder(x)
-        
-        # 3. Transformer Encoder
-        x = self.transformer_encoder(x) # (Batch_size, 33, d_model)
-        
-        # 4. Prediction Head
-        cls_output = x[:, 0, :] # (Batch_size, d_model)
-        
-        shared_output = self.fc1_shared(cls_output)
-        
+        shared_output = self.fc1_shared(fusion_vector)
         out1 = self.fc1_branch1(shared_output)
         out2 = self.fc1_branch2(shared_output)
         out3 = self.fc1_branch3(shared_output)
